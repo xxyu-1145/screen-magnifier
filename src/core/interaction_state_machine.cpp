@@ -100,6 +100,7 @@ struct EventVisitor {
     }
 
     InteractionState operator()(const CursorSampled& event) const noexcept {
+        if (!event.has_dwell) return machine.state();
         return machine.on_edge_dwell(event.dwell_ms, static_cast<int>(kEdgeDwellThresholdMs));
     }
 

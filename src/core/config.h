@@ -59,12 +59,21 @@ struct AppConfig {
 
     // --- interaction ---
     bool start_in_pass_through{false};
+    // Lens mode: keep the output window fixed while centring the sampled
+    // source on the live cursor without mutating the stored fixed selection.
+    bool follow_cursor{false};
 
     // Edge-dwell recovery: park the cursor this close to the magnifier border
     // for this long and the window becomes operable again (requirement 7).
     bool edge_dwell_enabled{true};
     Px edge_dwell_band_px{8};
     int edge_dwell_ms{500};
+
+    // --- startup ---
+    // Register in HKCU\...\Run for the current user (no admin rights needed).
+    bool launch_at_startup{false};
+    // Skip showing the settings window on startup; the tray icon stays ready.
+    bool start_minimized_to_tray{false};
 
     // --- input ---
     // Strict compatibility mode drops the low-level keyboard fallback and
@@ -77,6 +86,12 @@ struct AppConfig {
     // Ask DWM to exclude the magnifier from capture so it cannot mirror itself.
     bool exclude_self_from_capture{true};
     bool show_border{true};
+    // Composite the live Windows cursor into the magnified view (DXGI/GDI
+    // desktop frames omit the hardware cursor plane).
+    bool show_cursor{true};
+    // When show_cursor is on, scale the cursor with the zoom factor (true) or
+    // keep its native pixel size while tracking position (false).
+    bool scale_cursor{true};
 
     // --- interface ---
     // Chinese out of the box; switchable at run time from the settings window.

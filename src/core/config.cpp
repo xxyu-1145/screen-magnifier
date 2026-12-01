@@ -827,6 +827,12 @@ AppConfig AppConfig::defaults() noexcept {
     bind(config, HotkeyAction::ResetSelection, kCa, 'R');
     bind(config, HotkeyAction::CenterOutput, kCa, 'C');
     bind(config, HotkeyAction::Quit, kCa, 'Q');
+    bind(config, HotkeyAction::PickRegion, kCa, 'G');
+    bind(config, HotkeyAction::RecallSlot1, kCas, '1');
+    bind(config, HotkeyAction::RecallSlot2, kCas, '2');
+    bind(config, HotkeyAction::RecallSlot3, kCas, '3');
+    bind(config, HotkeyAction::RecallSlot4, kCas, '4');
+    bind(config, HotkeyAction::ToggleFollowCursor, kCa, 'F');
     return config;
 }
 
@@ -963,15 +969,20 @@ std::string to_json(const AppConfig& cfg) {
     put_raw(out, "output_position_px", numbers_to_json(position, 2));
 
     put_bool(out, "start_in_pass_through", cfg.start_in_pass_through);
+    put_bool(out, "follow_cursor", cfg.follow_cursor);
     put_bool(out, "edge_dwell_enabled", cfg.edge_dwell_enabled);
     put_num(out, "edge_dwell_band_px", cfg.edge_dwell_band_px);
     put_num(out, "edge_dwell_ms", cfg.edge_dwell_ms);
+    put_bool(out, "launch_at_startup", cfg.launch_at_startup);
+    put_bool(out, "start_minimized_to_tray", cfg.start_minimized_to_tray);
 
     put_bool(out, "strict_compat_mode", cfg.strict_compat_mode);
     put_text(out, "scale_filter", filter_name(cfg.scale_filter));
     put_num(out, "target_fps", cfg.target_fps);
     put_bool(out, "exclude_self_from_capture", cfg.exclude_self_from_capture);
     put_bool(out, "show_border", cfg.show_border);
+    put_bool(out, "show_cursor", cfg.show_cursor);
+    put_bool(out, "scale_cursor", cfg.scale_cursor);
     put_text(out, "language", language_code(cfg.language));
 
     // Last member: it owns the closing brace, so it carries no trailing comma.
@@ -1073,9 +1084,12 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
         read_point_field(root.find("output_position_px"), cfg.output_position_px);
 
         read_bool_field(root.find("start_in_pass_through"), cfg.start_in_pass_through);
+        read_bool_field(root.find("follow_cursor"), cfg.follow_cursor);
         read_bool_field(root.find("edge_dwell_enabled"), cfg.edge_dwell_enabled);
         read_px_field(root.find("edge_dwell_band_px"), cfg.edge_dwell_band_px);
         read_int_field(root.find("edge_dwell_ms"), cfg.edge_dwell_ms);
+        read_bool_field(root.find("launch_at_startup"), cfg.launch_at_startup);
+        read_bool_field(root.find("start_minimized_to_tray"), cfg.start_minimized_to_tray);
 
         read_bool_field(root.find("strict_compat_mode"), cfg.strict_compat_mode);
         if (const JsonValue* value = root.find("scale_filter"); value != nullptr) {
@@ -1092,6 +1106,8 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
         read_int_field(root.find("target_fps"), cfg.target_fps);
         read_bool_field(root.find("exclude_self_from_capture"), cfg.exclude_self_from_capture);
         read_bool_field(root.find("show_border"), cfg.show_border);
+        read_bool_field(root.find("show_cursor"), cfg.show_cursor);
+        read_bool_field(root.find("scale_cursor"), cfg.scale_cursor);
         if (const JsonValue* value = root.find("language");
             value != nullptr && value->kind == JsonValue::Kind::String) {
             Language parsed{};

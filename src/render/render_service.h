@@ -81,6 +81,8 @@ public:
         int target_fps{60};
         ScaleFilter filter{ScaleFilter::Auto};
         bool show_border{true};
+        bool show_cursor{true};
+        bool scale_cursor{true};
         // Whether the composed window carries WDA_EXCLUDEFROMCAPTURE. The
         // renderer re-asserts it whenever it rebuilds the composition target,
         // because DWM does not keep a window's display affinity across that.
@@ -106,6 +108,8 @@ public:
     void set_target_fps(int fps) noexcept;
     void set_filter(ScaleFilter filter) noexcept;
     void set_exclude_from_capture(bool enable) noexcept;
+    void set_show_cursor(bool enable) noexcept;
+    void set_scale_cursor(bool enable) noexcept;
 
     RenderStats stats() const noexcept;
     std::string adapter_description() const;

@@ -74,9 +74,14 @@ enum : int {
     kIdStrictCompat = 1201,
     kIdEdgeDwellEnable = 1202,
     kIdEdgeDwellMs = 1203,
+    kIdFollowCursor = 1204,
     kIdFilterFirst = 1210,
     kIdExcludeCapture = 1220,
     kIdShowBorder = 1221,
+    kIdShowCursor = 1222,
+    kIdScaleCursor = 1223,
+    kIdLaunchAtStartup = 1230,
+    kIdStartMinimized = 1231,
     kIdPickRegion = 1300,
     kIdStartStop = 1301,
     kIdSaveSettings = 1302,
@@ -119,6 +124,42 @@ constexpr SelectionShape kShapeOrder[4] = {
 
 const ScaleFilter kFilterOrder[4] = {ScaleFilter::Auto, ScaleFilter::Point,
                                      ScaleFilter::Bilinear, ScaleFilter::Bicubic};
+
+// Display order in the two hotkey cards is decoupled from HotkeyAction's enum
+// values so appending new actions after Quit (= 15) keeps stable indices while
+// keeping related actions grouped visually (11 + 11 rows).
+constexpr HotkeyAction kHk1Order[] = {
+    HotkeyAction::ToggleMagnifier,
+    HotkeyAction::TogglePassThrough,
+    HotkeyAction::ToggleFollowCursor,
+    HotkeyAction::PickRegion,
+    HotkeyAction::CycleShape,
+    HotkeyAction::ZoomIn,
+    HotkeyAction::ZoomOut,
+    HotkeyAction::Preset1,
+    HotkeyAction::Preset2,
+    HotkeyAction::Preset3,
+    HotkeyAction::Preset4,
+};
+
+constexpr HotkeyAction kHk2Order[] = {
+    HotkeyAction::RecallSlot1,
+    HotkeyAction::RecallSlot2,
+    HotkeyAction::RecallSlot3,
+    HotkeyAction::RecallSlot4,
+    HotkeyAction::ResetSelection,
+    HotkeyAction::GrowWidth,
+    HotkeyAction::ShrinkWidth,
+    HotkeyAction::GrowHeight,
+    HotkeyAction::ShrinkHeight,
+    HotkeyAction::CenterOutput,
+    HotkeyAction::Quit,
+};
+
+static_assert(sizeof(kHk1Order) / sizeof(kHk1Order[0]) +
+                      sizeof(kHk2Order) / sizeof(kHk2Order[0]) ==
+                  kHotkeyCount,
+              "every hotkey action must appear once in the two hotkey cards");
 
 enum class ButtonKind { Primary, Secondary, Segment, Checkbox };
 
@@ -718,6 +759,7 @@ struct ControlWindow::Impl {
     HWND act_caption{nullptr};
     HWND pass_through{nullptr};
     HWND strict{nullptr};
+    HWND follow_cursor{nullptr};
     HWND dwell_check{nullptr};
     HWND dwell_ms{nullptr};
     HWND dwell_unit{nullptr};
@@ -727,6 +769,12 @@ struct ControlWindow::Impl {
     HWND filter[4]{};
     HWND exclude{nullptr};
     HWND border{nullptr};
+    HWND show_cursor{nullptr};
+    HWND scale_cursor{nullptr};
+
+    HWND startup_caption{nullptr};
+    HWND launch_startup{nullptr};
+    HWND start_minimized{nullptr};
 
     HWND status_text{nullptr};
     HWND pick{nullptr};
@@ -740,7 +788,7 @@ struct ControlWindow::Impl {
     HICON icon_large{nullptr};
     HICON icon_small{nullptr};
 
-    RECT cards[8]{};
+    RECT cards[10]{};
     int card_count{0};
     RECT header{};
     int content_height{0};
@@ -955,6 +1003,7 @@ void ControlWindow::build_controls() {
     s.act_caption = make(L"STATIC", tr(Str::SectionInteraction), base, 0, kIdLabel);
     s.pass_through = ownerdraw(tr(Str::PassThroughNow), kIdPassThrough, ButtonKind::Secondary);
     s.strict = ownerdraw(tr(Str::StrictCompat), kIdStrictCompat, ButtonKind::Checkbox);
+    s.follow_cursor = ownerdraw(tr(Str::FollowCursor), kIdFollowCursor, ButtonKind::Checkbox);
     s.dwell_check = ownerdraw(tr(Str::EdgeDwell), kIdEdgeDwellEnable, ButtonKind::Checkbox);
     s.dwell_ms = make(L"EDIT", L"500", edit | ES_NUMBER, edit_ex, kIdEdgeDwellMs);
     s.dwell_unit = make(L"STATIC", tr(Str::EdgeDwellUnit), base, 0, kIdLabel);
@@ -967,6 +1016,14 @@ void ControlWindow::build_controls() {
     }
     s.exclude = ownerdraw(tr(Str::ExcludeCapture), kIdExcludeCapture, ButtonKind::Checkbox);
     s.border = ownerdraw(tr(Str::ShowBorder), kIdShowBorder, ButtonKind::Checkbox);
+    s.show_cursor = ownerdraw(tr(Str::ShowCursor), kIdShowCursor, ButtonKind::Checkbox);
+    s.scale_cursor = ownerdraw(tr(Str::ScaleCursor), kIdScaleCursor, ButtonKind::Checkbox);
+
+    // --- startup ---
+    s.startup_caption = make(L"STATIC", tr(Str::SectionStartup), base, 0, kIdLabel);
+    s.launch_startup = ownerdraw(tr(Str::LaunchAtStartup), kIdLaunchAtStartup, ButtonKind::Checkbox);
+    s.start_minimized =
+        ownerdraw(tr(Str::StartMinimized), kIdStartMinimized, ButtonKind::Checkbox);
 
     // --- status and actions ---
     s.status_text =
@@ -977,9 +1034,11 @@ void ControlWindow::build_controls() {
     s.quit = ownerdraw(tr(Str::Quit), kIdQuit, ButtonKind::Secondary);
     s.restore = ownerdraw(tr(Str::RestoreDefaults), kIdRestoreDefaults, ButtonKind::Secondary);
 
-    HWND buttons[] = {s.lang[0], s.lang[1],  s.out_apply, s.out_fit,      s.pass_through,
-                      s.pick,    s.startstop, s.save,     s.quit,         s.restore,
-                      s.exclude, s.border,    s.strict,   s.dwell_check,  s.out_keep};
+    HWND buttons[] = {s.lang[0],        s.lang[1],         s.out_apply,     s.out_fit,
+                      s.pass_through,   s.follow_cursor,   s.pick,          s.startstop,
+                      s.save,           s.quit,            s.restore,       s.exclude,
+                      s.border,         s.show_cursor,     s.scale_cursor,  s.strict,
+                      s.dwell_check,    s.out_keep,        s.launch_startup, s.start_minimized};
     for (HWND h : buttons) {
         if (h) SetWindowSubclass(h, &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
     }
@@ -1042,20 +1101,20 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         if (client_w <= 0) client_w = static_cast<int>(live.right);
         if (client_h <= 0) client_h = static_cast<int>(live.bottom);
     }
-    const int pad = scaled(22, dpi);
-    const int card_pad = scaled(14, dpi);
-    const int row = scaled(29, dpi);
-    const int gap = scaled(10, dpi);
+    const int pad = scaled(18, dpi);
+    const int card_pad = scaled(12, dpi);
+    const int row = scaled(26, dpi);
+    const int gap = scaled(8, dpi);
     const int title_h = scaled(20, dpi);
     int chord_w = scaled(140, dpi);
-    const int seg_h = scaled(34, dpi);
-    const int preset_h = scaled(32, dpi);
-    const int slider_h = scaled(28, dpi);
-    const int field_h = scaled(28, dpi);
+    const int seg_h = scaled(32, dpi);
+    const int preset_h = scaled(30, dpi);
+    const int slider_h = scaled(26, dpi);
+    const int field_h = scaled(26, dpi);
     const int col_gap = scaled(14, dpi);
-    const int header_h = scaled(72, dpi);
-    const int status_h = scaled(26, dpi);
-    const int button_h = scaled(42, dpi);
+    const int header_h = scaled(62, dpi);
+    const int status_h = scaled(24, dpi);
+    const int button_h = scaled(38, dpi);
 
     // The label column is measured from the widest label rather than guessed.
     // English and Chinese differ by a factor of three in width, and a guessed
@@ -1119,25 +1178,21 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     }
     const int col_min = std::max(scaled(285, dpi), hk_row_w) + 2 * card_pad;
 
-    // Nine and seven: the display and zoom actions first, which keeps the four
-    // presets together on one card rather than splitting them across the split.
-    const int hk_split = 9;
-    const int hk1_rows = hk_split;
-    const int hk2_rows = static_cast<int>(kHotkeyCount) - hk_split;
+    constexpr int hk1_rows = static_cast<int>(sizeof(kHk1Order) / sizeof(kHk1Order[0]));
+    constexpr int hk2_rows = static_cast<int>(sizeof(kHk2Order) / sizeof(kHk2Order[0]));
 
     const int h_zoom = field_h + slider_h + gap + preset_h + gap + field_h + 2 * card_pad;
     const int h_shape = title_h + seg_h + gap + row + 2 * card_pad;
     const int h_output = title_h + 3 * row + slider_h + 3 * gap + 2 * card_pad;
-    const int h_act = title_h + 3 * row + 2 * gap + 2 * card_pad;
-    const int h_rnd = title_h + 4 * row + 3 * gap + 2 * card_pad;
+    const int h_act = title_h + 4 * row + 3 * gap + 2 * card_pad;
+    const int h_rnd = title_h + 5 * row + 4 * gap + 2 * card_pad;
+    const int h_startup = title_h + 2 * row + gap + 2 * card_pad;
     const int h_hk1 = title_h + hk1_rows * row + 2 * card_pad;
     const int h_hk2 = title_h + hk2_rows * row + 2 * card_pad;
 
-    // Tallest first. The packer fills whichever column is shortest so far, and
-    // letting the two chord cards claim columns before the small cards go
-    // looking for gaps is what keeps the columns close to one another in height.
-    enum CardIndex { kHk1, kHk2, kZoom, kOutput, kAct, kRnd, kShape, kCardCount };
-    const int heights[kCardCount] = {h_hk1, h_hk2, h_zoom, h_output, h_act, h_rnd, h_shape};
+    enum CardIndex { kHk1, kHk2, kZoom, kOutput, kAct, kRnd, kShape, kStartup, kCardCount };
+    const int heights[kCardCount] = {h_hk1, h_hk2, h_zoom,  h_output,
+                                     h_act, h_rnd, h_shape, h_startup};
 
     const int natural = kColumns * col_min + (kColumns - 1) * col_gap + 2 * pad;
     const int width = client_w > 0 ? std::max(client_w, natural) : natural;
@@ -1148,16 +1203,17 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     //
     // Fixed rather than packed. A settings window that rearranges itself when
     // the language changes is worse than one that is occasionally a little
-    // taller than it needs to be, and this split keeps the magnification where
-    // the eye starts and the columns close to one another in height.
+    // taller than it needs to be, and this 8-card split keeps all three columns
+    // balanced (~625 / ~570 / ~571 at 96 DPI).
     const int card_col[kCardCount] = {
-        2,  // kHk1     chords for display and zoom (the taller of the two)
-        1,  // kHk2     chords for the window and the program
+        2,  // kHk1     chords for display and zoom (11 rows)
+        1,  // kHk2     chords for window and regions (11 rows)
         0,  // kZoom
         1,  // kOutput
-        2,  // kAct
+        2,  // kAct     interaction + follow cursor
         0,  // kRnd
         0,  // kShape
+        0,  // kStartup launch at startup + start minimized to tray
     };
     int col_used[kColumns] = {0, 0, 0};
     int col_cards[kColumns] = {0, 0, 0};
@@ -1173,7 +1229,7 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         most_gaps = std::max(most_gaps, col_cards[c] - 1);
     }
 
-    const int footer_h = gap + status_h + scaled(10, dpi) + button_h + pad;
+    const int footer_h = gap + status_h + scaled(8, dpi) + button_h + pad;
     const int natural_h = header_h + gap + body_h + footer_h;
 
     // A window taller than the cards need opens them up a little, and the footer
@@ -1330,6 +1386,8 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         place(s.pass_through, in.left, cy, pt_w, row);
         place(s.strict, in.left + pt_w + gap, cy, iw - pt_w - gap, row);
         cy += row + gap;
+        place(s.follow_cursor, in.left, cy, iw, row);
+        cy += row + gap;
         place(s.dwell_check, in.left, cy, iw, row);
         cy += row + gap;
         const int dwell_w = scaled(76, dpi);
@@ -1356,6 +1414,22 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         place(s.exclude, in.left, cy, iw, row);
         cy += row + gap;
         place(s.border, in.left, cy, iw, row);
+        cy += row + gap;
+        const int half_w = (iw - gap) / 2;
+        place(s.show_cursor, in.left, cy, half_w, row);
+        place(s.scale_cursor, in.left + half_w + gap, cy, iw - half_w - gap, row);
+    }
+
+    // --- startup ---
+    {
+        const RECT in = card_in(next_card(kStartup));
+        const int iw = in.right - in.left;
+        int cy = in.top;
+        place(s.startup_caption, in.left, cy, iw, title_h);
+        cy += title_h;
+        place(s.launch_startup, in.left, cy, iw, row);
+        cy += row + gap;
+        place(s.start_minimized, in.left, cy, iw, row);
     }
 
     // --- the chords, split across two cards --------------------------------
@@ -1364,19 +1438,21 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         place(s.hk_caption, in.left, in.top, in.right - in.left, title_h);
         const int first = in.top + title_h;
         for (int i = 0; i < hk1_rows; ++i) {
+            const auto idx = static_cast<std::size_t>(kHk1Order[i]);
             const int y = first + i * row;
-            place(s.hk_label[i], in.left, y, label_w, row);
-            place(s.hk_edit[i], in.left + label_w + gap, y, chord_w, row);
+            place(s.hk_label[idx], in.left, y, label_w, row);
+            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, row);
         }
     }
     {
         const RECT in = card_in(next_card(kHk2));
         place(s.hk_caption2, in.left, in.top, in.right - in.left, title_h);
         const int first = in.top + title_h;
-        for (int i = hk_split; i < static_cast<int>(kHotkeyCount); ++i) {
-            const int y = first + (i - hk_split) * row;
-            place(s.hk_label[i], in.left, y, label_w, row);
-            place(s.hk_edit[i], in.left + label_w + gap, y, chord_w, row);
+        for (int i = 0; i < hk2_rows; ++i) {
+            const auto idx = static_cast<std::size_t>(kHk2Order[i]);
+            const int y = first + i * row;
+            place(s.hk_label[idx], in.left, y, label_w, row);
+            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, row);
         }
     }
 
@@ -1392,7 +1468,7 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         if (client_h > 0) top = std::max(top, client_h - footer_h);
         int cy = top + gap;
         place(s.status_text, pad, cy, width - 2 * pad, status_h);
-        cy += status_h + scaled(10, dpi);
+        cy += status_h + scaled(8, dpi);
         const int button_w = scaled(122, dpi);
         const int primary_w = scaled(152, dpi);
         place(s.pick, pad, cy, button_w, button_h);
@@ -1560,6 +1636,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                                control == s.out_caption || control == s.hk_caption ||
                                control == s.hk_caption2 ||
                                control == s.act_caption || control == s.rnd_caption ||
+                               control == s.startup_caption ||
                                control == s.filter_caption || control == s.dwell_unit;
             COLORREF colour = muted ? RGB(0x68, 0x71, 0x82) : RGB(0x1B, 0x20, 0x2B);
             SetTextColor(dc, colour);
@@ -1626,7 +1703,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
         case WM_VSCROLL: {
             RECT rc{};
             GetClientRect(hwnd, &rc);
-            const int line = scaled(29, dpi_for(hwnd));
+            const int line = scaled(26, dpi_for(hwnd));
             const int page = std::max(line, static_cast<int>(rc.bottom) - 1);
             SCROLLINFO si{};
             si.cbSize = sizeof(si);
@@ -1663,7 +1740,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             const bool anywhere = s.scroll_y > 0 || s.scroll_y < scroll_max;
             if (!anywhere) break;
             const int ticks = static_cast<short>(HIWORD(wparam)) / WHEEL_DELTA;
-            const int step = scaled(29, dpi_for(hwnd)) * 3;
+            const int step = scaled(26, dpi_for(hwnd)) * 3;
             s.scroll_y = std::clamp(s.scroll_y - ticks * step, 0, scroll_max);
             RECT rc{};
             GetClientRect(hwnd, &rc);
@@ -1861,6 +1938,17 @@ void ControlWindow::on_command(int control_id, int notify_code) {
         case kIdStrictCompat:
             toggle_check(kIdStrictCompat, s.strict, callbacks_.on_strict_compat_changed);
             return;
+        case kIdFollowCursor:
+            toggle_check(kIdFollowCursor, s.follow_cursor, callbacks_.on_follow_cursor_changed);
+            return;
+        case kIdLaunchAtStartup:
+            toggle_check(kIdLaunchAtStartup, s.launch_startup,
+                         callbacks_.on_launch_at_startup_changed);
+            return;
+        case kIdStartMinimized:
+            toggle_check(kIdStartMinimized, s.start_minimized,
+                         callbacks_.on_start_minimized_changed);
+            return;
         case kIdEdgeDwellEnable:
             toggle_check(kIdEdgeDwellEnable, s.dwell_check, nullptr);
             if (callbacks_.on_edge_dwell_changed) {
@@ -1920,6 +2008,13 @@ void ControlWindow::on_command(int control_id, int notify_code) {
             return;
         case kIdShowBorder:
             toggle_check(kIdShowBorder, s.border, callbacks_.on_show_border_changed);
+            return;
+        case kIdShowCursor:
+            toggle_check(kIdShowCursor, s.show_cursor, callbacks_.on_show_cursor_changed);
+            if (s.scale_cursor) EnableWindow(s.scale_cursor, s.check_of(kIdShowCursor));
+            return;
+        case kIdScaleCursor:
+            toggle_check(kIdScaleCursor, s.scale_cursor, callbacks_.on_scale_cursor_changed);
             return;
         case kIdPickRegion:
             if (callbacks_.on_pick_region) callbacks_.on_pick_region();
@@ -2202,6 +2297,7 @@ void ControlWindow::retranslate() {
     set_text(s.hk_caption2, tr(Str::SectionHotkeysWindow));
     set_text(s.act_caption, tr(Str::SectionInteraction));
     set_text(s.rnd_caption, tr(Str::SectionRendering));
+    set_text(s.startup_caption, tr(Str::SectionStartup));
     set_text(s.out_w_label, tr(Str::Width));
     set_text(s.out_h_label, tr(Str::Height));
     set_text(s.out_apply, tr(Str::Apply));
@@ -2209,11 +2305,16 @@ void ControlWindow::retranslate() {
     set_text(s.out_keep, tr(Str::KeepAspect));
     set_text(s.pass_through, tr(Str::PassThroughNow));
     set_text(s.strict, tr(Str::StrictCompat));
+    set_text(s.follow_cursor, tr(Str::FollowCursor));
     set_text(s.dwell_check, tr(Str::EdgeDwell));
     set_text(s.dwell_unit, tr(Str::EdgeDwellUnit));
     set_text(s.filter_caption, tr(Str::Filter));
     set_text(s.exclude, tr(Str::ExcludeCapture));
     set_text(s.border, tr(Str::ShowBorder));
+    set_text(s.show_cursor, tr(Str::ShowCursor));
+    set_text(s.scale_cursor, tr(Str::ScaleCursor));
+    set_text(s.launch_startup, tr(Str::LaunchAtStartup));
+    set_text(s.start_minimized, tr(Str::StartMinimized));
     set_text(s.pick, tr(Str::PickRegion));
     set_text(s.save, tr(Str::SaveSettings));
     set_text(s.quit, tr(Str::Quit));
@@ -2316,14 +2417,31 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
 
     s.checks[kIdKeepAspect] = cfg_.keep_aspect_ratio;
     s.checks[kIdStrictCompat] = cfg_.strict_compat_mode;
+    s.checks[kIdFollowCursor] = cfg_.follow_cursor;
     s.checks[kIdEdgeDwellEnable] = cfg_.edge_dwell_enabled;
     s.checks[kIdExcludeCapture] = cfg_.exclude_self_from_capture;
     s.checks[kIdShowBorder] = cfg_.show_border;
+    s.checks[kIdShowCursor] = cfg_.show_cursor;
+    s.checks[kIdScaleCursor] = cfg_.scale_cursor;
+    s.checks[kIdLaunchAtStartup] = cfg_.launch_at_startup;
+    s.checks[kIdStartMinimized] = cfg_.start_minimized_to_tray;
     button_set_checked(s.out_keep, cfg_.keep_aspect_ratio);
     button_set_checked(s.strict, cfg_.strict_compat_mode);
+    button_set_checked(s.follow_cursor, cfg_.follow_cursor);
     button_set_checked(s.dwell_check, cfg_.edge_dwell_enabled);
     button_set_checked(s.exclude, cfg_.exclude_self_from_capture);
     button_set_checked(s.border, cfg_.show_border);
+    button_set_checked(s.show_cursor, cfg_.show_cursor);
+    button_set_checked(s.scale_cursor, cfg_.scale_cursor);
+    if (s.scale_cursor) {
+        const BOOL want_enabled = cfg_.show_cursor ? TRUE : FALSE;
+        if (IsWindowEnabled(s.scale_cursor) != want_enabled) {
+            EnableWindow(s.scale_cursor, want_enabled);
+            InvalidateRect(s.scale_cursor, nullptr, FALSE);
+        }
+    }
+    button_set_checked(s.launch_startup, cfg_.launch_at_startup);
+    button_set_checked(s.start_minimized, cfg_.start_minimized_to_tray);
 
     if (!have_previous || previous.selection_shape != cfg_.selection_shape) {
         for (int i = 0; i < 4; ++i) InvalidateRect(s.shape[i], nullptr, FALSE);
@@ -2373,11 +2491,18 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
     // is the first thing a new user meets and the first place to conclude that
     // it does not work.
     wchar_t line[512];
-    std::swprintf(line, 512, L"%ls%ls   %ls %dx%d @ (%d, %d)   %ls %dx%d   %.0f fps   %ls: %ls%ls",
+    std::wstring follow_tag;
+    if (cfg_.follow_cursor) {
+        follow_tag = L" [";
+        follow_tag += tr(Str::StatusFollowCursor);
+        follow_tag += L"]";
+    }
+    std::swprintf(line, 512, L"%ls%ls   %ls %dx%d @ (%d, %d)%ls   %ls %dx%d   %.0f fps   %ls: %ls%ls",
                   tr(state_label(state)),
                   state == InteractionState::Off ? tr(Str::StatusOffHint) : L"",
                   tr(Str::StatusSelection), width_of(selection_px),
                   height_of(selection_px), selection_px.left, selection_px.top,
+                  follow_tag.c_str(),
                   tr(Str::StatusOutput), width_of(output_px), height_of(output_px),
                   stats.present_fps, tr(Str::StatusCapture),
                   capture_backend.empty() ? tr(Str::CaptureDxgi)

@@ -208,6 +208,24 @@ constexpr RectPx ensure_rect_on_monitors(const RectPx& r, std::span<const RectPx
     return clamp_into(rect, normalize(*best));
 }
 
+// Builds a rectangle of `size` centred on `center`, using int64 arithmetic so
+// negative multi-monitor coordinates or extreme values cannot overflow Px.
+constexpr RectPx center_rect_on(SizePx size, PointPx center) noexcept {
+    const Px w = size.width > 0 ? size.width : 0;
+    const Px h = size.height > 0 ? size.height : 0;
+    constexpr std::int64_t kLo = -2147483647LL - 1LL;
+    constexpr std::int64_t kHi = 2147483647LL;
+    const auto clamp_px = [](std::int64_t v) noexcept -> Px {
+        return static_cast<Px>(v < kLo ? kLo : (v > kHi ? kHi : v));
+    };
+    const std::int64_t left = static_cast<std::int64_t>(center.x) - static_cast<std::int64_t>(w) / 2;
+    const std::int64_t top = static_cast<std::int64_t>(center.y) - static_cast<std::int64_t>(h) / 2;
+    const Px l = clamp_px(left);
+    const Px t = clamp_px(top);
+    return RectPx{l, t, clamp_px(static_cast<std::int64_t>(l) + w),
+                  clamp_px(static_cast<std::int64_t>(t) + h)};
+}
+
 // Integer-only resize of every edge by a delta, then normalize.
 // handle uses the ResizeHandle bit values below so callers can pass a mask.
 enum class SelectionShape { Rectangle, Circle, Ellipse, RoundedRectangle };
@@ -266,6 +284,72 @@ struct SelectionConfig {
 
     friend constexpr bool operator==(const SelectionConfig&, const SelectionConfig&) = default;
 };
+
+// Derives a transient cursor-centred selection for Follow Cursor (Lens) mode
+// without mutating the user's stored fixed selection or saved slots.
+constexpr SelectionConfig follow_cursor_selection(const SelectionConfig& base,
+                                                  PointPx cursor_px) noexcept {
+    SelectionConfig out = base;
+    out.bounds_px = center_rect_on(size_of(normalize(base.bounds_px)), cursor_px);
+    return out;
+}
+
+// Maps a system cursor at `cursor_screen_px` (with hotspot `hotspot_px` inside
+// a `cursor_size_px` bitmap) into client-space destination pixels of the
+// magnifier window.
+//
+// When `scale_with_zoom` is true, the cursor scales 1:1 with the magnified
+// desktop pixels. When false, the cursor keeps its native pixel size with its
+// hotspot aligned to the centre of the magnified desktop pixel under it.
+// Returns an empty rect when the cursor is outside the visible source region.
+constexpr RectPx compute_cursor_dest_rect(PointPx cursor_screen_px, PointPx hotspot_px,
+                                          SizePx cursor_size_px, RectPx visible_src_px,
+                                          RectPx dest_px, bool scale_with_zoom) noexcept {
+    const RectPx src = normalize(visible_src_px);
+    const RectPx dst = normalize(dest_px);
+    const Px src_w = width_of(src);
+    const Px src_h = height_of(src);
+    const Px dst_w = width_of(dst);
+    const Px dst_h = height_of(dst);
+    if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return RectPx{};
+    if (cursor_size_px.width <= 0 || cursor_size_px.height <= 0) return RectPx{};
+
+    const auto map_edge_i64 = [](std::int64_t v, Px src0, Px src_span, Px dst0,
+                                 Px dst_span) noexcept -> Px {
+        const std::int64_t num = (v - static_cast<std::int64_t>(src0)) *
+                                 static_cast<std::int64_t>(dst_span);
+        const std::int64_t half = static_cast<std::int64_t>(src_span) / 2;
+        const std::int64_t rounded = num >= 0 ? (num + half) / src_span : (num - half) / src_span;
+        return dst0 + static_cast<Px>(rounded);
+    };
+
+    if (scale_with_zoom) {
+        const std::int64_t cur_l = static_cast<std::int64_t>(cursor_screen_px.x) - hotspot_px.x;
+        const std::int64_t cur_t = static_cast<std::int64_t>(cursor_screen_px.y) - hotspot_px.y;
+        const std::int64_t cur_r = cur_l + cursor_size_px.width;
+        const std::int64_t cur_b = cur_t + cursor_size_px.height;
+        if (cur_r <= src.left || cur_l >= src.right || cur_b <= src.top || cur_t >= src.bottom) {
+            return RectPx{};
+        }
+        return RectPx{
+            map_edge_i64(cur_l, src.left, src_w, dst.left, dst_w),
+            map_edge_i64(cur_t, src.top, src_h, dst.top, dst_h),
+            map_edge_i64(cur_r, src.left, src_w, dst.left, dst_w),
+            map_edge_i64(cur_b, src.top, src_h, dst.top, dst_h),
+        };
+    }
+
+    if (!contains(src, cursor_screen_px)) return RectPx{};
+    const std::int64_t hot_x =
+        dst.left + ((2 * (static_cast<std::int64_t>(cursor_screen_px.x) - src.left) + 1) * dst_w) /
+                       (2 * static_cast<std::int64_t>(src_w));
+    const std::int64_t hot_y =
+        dst.top + ((2 * (static_cast<std::int64_t>(cursor_screen_px.y) - src.top) + 1) * dst_h) /
+                      (2 * static_cast<std::int64_t>(src_h));
+    const Px dst_l = static_cast<Px>(hot_x - hotspot_px.x);
+    const Px dst_t = static_cast<Px>(hot_y - hotspot_px.y);
+    return RectPx{dst_l, dst_t, dst_l + cursor_size_px.width, dst_t + cursor_size_px.height};
+}
 
 struct MagnificationConfig {
     Q16 factor_q16{kQ16One};

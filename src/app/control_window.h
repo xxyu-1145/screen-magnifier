@@ -24,6 +24,9 @@ public:
         std::function<void()> on_pick_region;
         std::function<void()> on_toggle_magnifier;
         std::function<void()> on_toggle_pass_through;
+        std::function<void(bool)> on_follow_cursor_changed;
+        std::function<void(bool)> on_launch_at_startup_changed;
+        std::function<void(bool)> on_start_minimized_changed;
         std::function<void(SelectionShape)> on_shape_changed;
         std::function<void(int)> on_selection_slot;
         std::function<void()> on_save_selection;
@@ -48,6 +51,8 @@ public:
         std::function<void()> on_recover_capture;
         std::function<void(bool)> on_exclude_from_capture_changed;
         std::function<void(bool)> on_show_border_changed;
+        std::function<void(bool)> on_show_cursor_changed;
+        std::function<void(bool)> on_scale_cursor_changed;
         // Raised when the user switches language from the header toggle.
         std::function<void(Language)> on_language_changed;
     };

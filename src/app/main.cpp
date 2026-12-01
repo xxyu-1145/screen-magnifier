@@ -9,7 +9,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <dbghelp.h>
+#include <shellapi.h>
 
+#include <cwchar>
 #include <string>
 
 #include "app/app_host.h"
@@ -48,6 +50,21 @@ LONG WINAPI write_crash_dump(EXCEPTION_POINTERS* info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+bool parse_start_minimized_arg() {
+    int argc = 0;
+    LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
+    if (!argv) return false;
+    bool minimized = false;
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] && _wcsicmp(argv[i], L"--minimized") == 0) {
+            minimized = true;
+            break;
+        }
+    }
+    ::LocalFree(argv);
+    return minimized;
+}
+
 }  // namespace
 
 // MinGW's crtexewin startup looks for WinMain rather than wWinMain, so the
@@ -76,8 +93,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
         return 0;
     }
 
+    const bool start_minimized_cli = parse_start_minimized_arg();
     mag::AppHost host(instance);
-    if (!host.initialize()) {
+    if (!host.initialize(start_minimized_cli)) {
         report_startup_failure(host.last_error());
         return 1;
     }

@@ -22,6 +22,7 @@ public:
         CmdSettings,
         CmdReloadConfig,
         CmdQuit,
+        CmdToggleFollowCursor,
     };
 
     TrayIcon();
@@ -37,6 +38,7 @@ public:
 
     void set_tooltip(const std::wstring& text);
     void set_visible(bool visible);
+    void set_follow_cursor_checked(bool checked) noexcept { follow_cursor_checked_ = checked; }
 
     // Shows a balloon notification, e.g. when capture becomes unavailable.
     void notify(const std::wstring& title, const std::wstring& text) const;
@@ -56,6 +58,7 @@ private:
     NOTIFYICONDATAW nid_{};
     bool created_{false};
     bool visible_{false};
+    bool follow_cursor_checked_{false};
     std::wstring tooltip_;
 };
 

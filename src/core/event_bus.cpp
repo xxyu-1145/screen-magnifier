@@ -32,6 +32,12 @@ constexpr HotkeyName kHotkeyNames[] = {
     {HotkeyAction::ResetSelection, "ResetSelection"},
     {HotkeyAction::CenterOutput, "CenterOutput"},
     {HotkeyAction::Quit, "Quit"},
+    {HotkeyAction::PickRegion, "PickRegion"},
+    {HotkeyAction::RecallSlot1, "RecallSlot1"},
+    {HotkeyAction::RecallSlot2, "RecallSlot2"},
+    {HotkeyAction::RecallSlot3, "RecallSlot3"},
+    {HotkeyAction::RecallSlot4, "RecallSlot4"},
+    {HotkeyAction::ToggleFollowCursor, "ToggleFollowCursor"},
 };
 
 }  // namespace

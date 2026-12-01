@@ -26,6 +26,7 @@
 #include <mmsystem.h>
 
 #include "core/hit_test.h"
+#include "platform/autostart.h"
 
 namespace mag {
 
@@ -202,6 +203,13 @@ LRESULT CALLBACK AppHost::pump_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, 
             if (command != 0) g_host->handle_command(command);
             return 0;
         }
+        if (message == WM_COMMAND) {
+            const unsigned cmd = static_cast<unsigned>(LOWORD(wparam));
+            if (cmd >= TrayIcon::CmdToggle && cmd <= TrayIcon::CmdToggleFollowCursor) {
+                g_host->handle_command(cmd);
+                return 0;
+            }
+        }
         if (message == WM_DISPLAYCHANGE) {
             // A monitor was added, removed, or had its mode changed, so the
             // topology snapshot and every rectangle derived from it has to be
@@ -224,7 +232,7 @@ LRESULT CALLBACK AppHost::pump_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, 
     return ::DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-bool AppHost::initialize() {
+bool AppHost::initialize(bool start_minimized_cli) {
     // Windows rounds timer waits up to the system tick, which is 15.6 ms by
     // default -- long enough on its own to halve the achievable frame rate.
     ::timeBeginPeriod(1);
@@ -263,6 +271,16 @@ bool AppHost::initialize() {
     }
 
     load_config_or_defaults();
+
+    // Keep the per-user Run key aligned with the current executable path when
+    // the user has opted into launch-at-startup; never touch the registry when
+    // the setting is off.
+    if (config_.launch_at_startup) {
+        std::string reg_err;
+        if (!set_launch_at_startup(true, &reg_err)) {
+            notice_ = Notice{Str::StartupRegFailed, reg_err.empty() ? "" : (": " + reg_err)};
+        }
+    }
 
     // On a first run the shipped region sits in the corner, which is not where
     // anyone wants to look; put it in the middle of the screen instead.
@@ -459,6 +477,9 @@ bool AppHost::initialize() {
     ui.on_toggle_pass_through = [this] {
         set_pass_through(fsm_->state() != InteractionState::PassThrough);
     };
+    ui.on_follow_cursor_changed = [this](bool enable) { set_follow_cursor(enable); };
+    ui.on_launch_at_startup_changed = [this](bool enable) { set_launch_at_startup_pref(enable); };
+    ui.on_start_minimized_changed = [this](bool enable) { set_start_minimized_pref(enable); };
     ui.on_shape_changed = [this](SelectionShape shape) { set_shape(shape); };
     ui.on_selection_slot = [this](int index) { recall_selection_slot(index); };
     ui.on_save_selection = [this] { save_selection_slot(); };
@@ -535,6 +556,18 @@ bool AppHost::initialize() {
         config_.show_border = show;
         save_config();
     };
+    ui.on_show_cursor_changed = [this](bool show) {
+        config_.show_cursor = show;
+        if (render_) render_->set_show_cursor(show);
+        save_config();
+        ui_dirty_ = true;
+    };
+    ui.on_scale_cursor_changed = [this](bool scale) {
+        config_.scale_cursor = scale;
+        if (render_) render_->set_scale_cursor(scale);
+        save_config();
+        ui_dirty_ = true;
+    };
     ui.on_language_changed = [this](Language lang) {
         // The settings window has already retranslated itself; the rest of the
         // process -- the tray, the status line -- follows from here.
@@ -568,15 +601,29 @@ bool AppHost::initialize() {
                                        nullptr, nullptr, instance_, nullptr);
         if (pump_hwnd_) {
             pump_timer_ = ::SetTimer(pump_hwnd_, 1, 30, nullptr);
+            pump_timer_period_ms_ = 30;
         }
         tray_.create(pump_hwnd_, instance_, tr(Str::TrayTooltip));
+        tray_.set_follow_cursor_checked(config_.follow_cursor);
         tray_.set_visible(true);
     }
+
+    if (config_.follow_cursor) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            follow_cursor_px_ = PointPx{raw.x, raw.y};
+            have_follow_cursor_ = true;
+        }
+    }
+    sync_cursor_tracking();
 
     publish_snapshot();
     refresh_status();
     push_ui_state();
-    control_.show();
+    const bool start_minimized = start_minimized_cli || config_.start_minimized_to_tray;
+    if (!start_minimized) {
+        control_.show();
+    }
 
     // Honour the persisted "start in pass-through" preference. The window is
     // shown first so there is a real rectangle for the hit test to apply to.
@@ -754,6 +801,7 @@ void AppHost::handle_event(const AppEvent& event) {
                     ever_started_ = true;
                 }
                 overlay_.apply_interaction_state(payload.value);
+                sync_cursor_tracking();
                 mirror_config_from_controllers();
                 publish_snapshot();
                 refresh_status();
@@ -771,10 +819,20 @@ void AppHost::handle_event(const AppEvent& event) {
                 // changes and never here -- re-arming on every sample restarts
                 // the detector's dwell clock, so the threshold is never reached.
                 const InteractionState st = fsm_ ? fsm_->state() : InteractionState::Off;
-                if (st == InteractionState::PassThrough || st == InteractionState::EdgeArmed) {
+                if (payload.has_dwell &&
+                    (st == InteractionState::PassThrough || st == InteractionState::EdgeArmed)) {
                     const int threshold =
                         config_.edge_dwell_enabled ? config_.edge_dwell_ms : (1 << 30);
                     fsm_->on_edge_dwell(payload.dwell_ms, threshold);
+                }
+                if (config_.follow_cursor && st != InteractionState::Off &&
+                    (!have_follow_cursor_ || payload.cursor_px != follow_cursor_px_)) {
+                    follow_cursor_px_ = payload.cursor_px;
+                    have_follow_cursor_ = true;
+                    publish_snapshot();
+                    // Do not force 60 Hz settings-window repaints on every
+                    // cursor move; pump_events()'s 2 Hz tick refreshes the
+                    // readout while the renderer gets every move immediately.
                 }
             } else if constexpr (std::is_same_v<T, CommandIssued>) {
                 handle_command(payload.id);
@@ -830,7 +888,9 @@ void AppHost::handle_hotkey(HotkeyAction action) {
                                static_cast<std::size_t>(HotkeyAction::Preset1);
             try {
                 config_.factor_q16 = magnifier_->select_preset(index);
-                if (selection_) magnifier_->fit_output_to_selection(selection_->current());
+                if (!config_.follow_cursor && selection_) {
+                    magnifier_->fit_output_to_selection(selection_->current());
+                }
                 config_.output_size_px = magnifier_->current().output_size_px;
                 apply_geometry_to_window();
                 publish_snapshot();
@@ -863,6 +923,21 @@ void AppHost::handle_hotkey(HotkeyAction action) {
         case HotkeyAction::Quit:
             quit();
             break;
+        case HotkeyAction::PickRegion:
+            open_picker();
+            break;
+        case HotkeyAction::RecallSlot1:
+        case HotkeyAction::RecallSlot2:
+        case HotkeyAction::RecallSlot3:
+        case HotkeyAction::RecallSlot4: {
+            const int slot = static_cast<int>(action) -
+                             static_cast<int>(HotkeyAction::RecallSlot1);
+            recall_selection_slot(slot);
+            break;
+        }
+        case HotkeyAction::ToggleFollowCursor:
+            set_follow_cursor(!config_.follow_cursor);
+            break;
         case HotkeyAction::Count:
             break;
     }
@@ -875,6 +950,9 @@ void AppHost::handle_command(unsigned command) {
         case TrayIcon::CmdTogglePassThrough:
             set_pass_through(fsm_->state() != InteractionState::PassThrough);
             break;
+        case TrayIcon::CmdToggleFollowCursor:
+            set_follow_cursor(!config_.follow_cursor);
+            break;
         case TrayIcon::CmdCycleShape: cycle_shape(); break;
         case TrayIcon::CmdSettings:
             control_.show();
@@ -882,6 +960,12 @@ void AppHost::handle_command(unsigned command) {
             break;
         case TrayIcon::CmdReloadConfig:
             load_config_or_defaults();
+            tray_.set_follow_cursor_checked(config_.follow_cursor);
+            if (render_) {
+                render_->set_show_cursor(config_.show_cursor);
+                render_->set_scale_cursor(config_.scale_cursor);
+            }
+            sync_cursor_tracking();
             publish_snapshot();
             refresh_status();
             ui_dirty_ = true;
@@ -896,6 +980,13 @@ void AppHost::handle_command(unsigned command) {
 void AppHost::toggle_magnifier() {
     if (!fsm_) return;
     if (fsm_->state() == InteractionState::Off) {
+        if (config_.follow_cursor) {
+            POINT raw{};
+            if (::GetCursorPos(&raw) != FALSE) {
+                follow_cursor_px_ = PointPx{raw.x, raw.y};
+                have_follow_cursor_ = true;
+            }
+        }
         fsm_->request_toggle();
     } else {
         fsm_->request_close();
@@ -906,6 +997,7 @@ void AppHost::toggle_magnifier() {
                                    : std::nullopt,
                               scaled_dwell_band(), live && config_.edge_dwell_enabled);
     }
+    sync_cursor_tracking();
     publish_snapshot();
     refresh_status();
     ui_dirty_ = true;
@@ -922,9 +1014,75 @@ void AppHost::set_pass_through(bool enable) {
         input_->set_edge_zone(overlay_.window_rect_px(), scaled_dwell_band(),
                               config_.edge_dwell_enabled && enable);
     }
+    sync_cursor_tracking();
     publish_snapshot();
     refresh_status();
     ui_dirty_ = true;
+}
+
+void AppHost::set_follow_cursor(bool enable, bool persist) {
+    config_.follow_cursor = enable;
+    if (enable) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            follow_cursor_px_ = PointPx{raw.x, raw.y};
+            have_follow_cursor_ = true;
+        }
+    }
+    tray_.set_follow_cursor_checked(enable);
+    sync_cursor_tracking();
+    publish_snapshot();
+    refresh_status();
+    if (persist) save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_launch_at_startup_pref(bool enable) {
+    std::string err;
+    if (!set_launch_at_startup(enable, &err)) {
+        notice_ = Notice{Str::StartupRegFailed, err.empty() ? "" : (": " + err)};
+        refresh_status();
+        ui_dirty_ = true;
+        return;
+    }
+    config_.launch_at_startup = enable;
+    if (notice_.id == Str::StartupRegFailed) notice_ = Notice{};
+    refresh_status();
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_start_minimized_pref(bool enable) {
+    config_.start_minimized_to_tray = enable;
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::sync_cursor_tracking() {
+    const bool live = fsm_ && fsm_->state() != InteractionState::Off;
+    const bool active = live && config_.follow_cursor;
+    if (input_) {
+        input_->set_cursor_tracking(active);
+    }
+    const UINT want_period = active ? 16u : 30u;
+    if (pump_hwnd_ && want_period != pump_timer_period_ms_) {
+        pump_timer_ = ::SetTimer(pump_hwnd_, 1, want_period, nullptr);
+        pump_timer_period_ms_ = want_period;
+    }
+}
+
+SelectionConfig AppHost::active_selection_for_render() const {
+    if (!selection_) return SelectionConfig{};
+    const SelectionConfig fixed = selection_->current();
+    if (!config_.follow_cursor) return fixed;
+    if (!have_follow_cursor_) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            return follow_cursor_selection(fixed, PointPx{raw.x, raw.y});
+        }
+        return fixed;
+    }
+    return follow_cursor_selection(fixed, follow_cursor_px_);
 }
 
 void AppHost::set_shape(SelectionShape shape) {
@@ -953,10 +1111,12 @@ void AppHost::set_factor(Q16 factor) {
     } catch (const std::out_of_range&) {
         return;
     }
-    // The factor is what the user asked for, so the window is refitted to it:
-    // without this the visible scale would be whatever the last window resize
-    // implied and the zoom hotkeys would change the reported number only.
-    if (selection_) magnifier_->fit_output_to_selection(selection_->current());
+    // The factor is what the user asked for, so the window is refitted to it in
+    // fixed-selection mode. In Follow Cursor (Lens) mode the window stays its
+    // current size and zooms in place around the cursor.
+    if (!config_.follow_cursor && selection_) {
+        magnifier_->fit_output_to_selection(selection_->current());
+    }
     config_.factor_q16 = magnifier_->current().factor_q16;
     config_.output_size_px = magnifier_->current().output_size_px;
     apply_geometry_to_window();
@@ -968,7 +1128,9 @@ void AppHost::set_factor(Q16 factor) {
 void AppHost::step_factor(int steps) {
     if (!magnifier_) return;
     magnifier_->step_factor(steps);
-    if (selection_) magnifier_->fit_output_to_selection(selection_->current());
+    if (!config_.follow_cursor && selection_) {
+        magnifier_->fit_output_to_selection(selection_->current());
+    }
     config_.factor_q16 = magnifier_->current().factor_q16;
     config_.output_size_px = magnifier_->current().output_size_px;
     apply_geometry_to_window();
@@ -1001,6 +1163,13 @@ void AppHost::set_output_size(SizePx size) {
 
 void AppHost::commit_selection(const SelectionConfig& sel) {
     if (!selection_ || !magnifier_) return;
+    // Explicitly picking, recalling, or resetting a fixed region leaves Follow
+    // Cursor mode so the user immediately sees the region they just chose.
+    if (config_.follow_cursor) {
+        config_.follow_cursor = false;
+        tray_.set_follow_cursor_checked(false);
+        sync_cursor_tracking();
+    }
     SelectionConfig adjusted = sel;
     adjusted.bounds_px = snap_selection_to_monitors(adjusted.bounds_px);
     adjusted.corner_radius_px =
@@ -1084,9 +1253,15 @@ void AppHost::restore_defaults() {
     // has no way to express in the file -- where the region and the window sit
     // -- go back to the middle of the screen, which is where a first run puts
     // them.
+    const bool had_autostart = config_.launch_at_startup;
     config_ = AppConfig::defaults();
     validate(config_, topo_.virtual_desktop_px);
     set_language(config_.language);
+    if (had_autostart || is_launch_at_startup_enabled()) {
+        set_launch_at_startup(false);
+    }
+    tray_.set_follow_cursor_checked(false);
+    sync_cursor_tracking();
 
     if (selection_) {
         config_.selection_bounds_px = centre_on_primary(width_of(config_.selection_bounds_px),
@@ -1111,7 +1286,11 @@ void AppHost::restore_defaults() {
                                               : topo_.virtual_desktop_px);
     }
     reregister_hotkeys();
-    if (render_) render_->set_filter(config_.scale_filter);
+    if (render_) {
+        render_->set_filter(config_.scale_filter);
+        render_->set_show_cursor(config_.show_cursor);
+        render_->set_scale_cursor(config_.scale_cursor);
+    }
     overlay_.exclude_from_capture(config_.exclude_self_from_capture);
     // Keep the renderer's copy in step as well: it is what re-asserts the
     // affinity after it rebuilds the composition target.
@@ -1295,6 +1474,8 @@ void AppHost::start_render_thread() {
     cfg.target_fps = config_.target_fps;
     cfg.filter = config_.scale_filter;
     cfg.show_border = config_.show_border;
+    cfg.show_cursor = config_.show_cursor;
+    cfg.scale_cursor = config_.scale_cursor;
     cfg.exclude_from_capture = config_.exclude_self_from_capture;
     render_ = std::make_unique<RenderService>(cfg, mailbox_);
     render_thread_ = std::jthread([this](std::stop_token token) {
@@ -1365,7 +1546,7 @@ void AppHost::handle_capture_recovered(std::uint32_t output_id) {
 void AppHost::publish_snapshot() {
     if (!render_ || !selection_ || !magnifier_ || !fsm_) return;
     RenderSnapshot snapshot{};
-    snapshot.selection = selection_->current();
+    snapshot.selection = active_selection_for_render();
     snapshot.magnification = magnifier_->current();
     snapshot.interaction_state = fsm_->state();
     snapshot.revision = mailbox_.sequence() + 1;
@@ -1442,7 +1623,7 @@ void AppHost::refresh_status() {
 void AppHost::push_ui_state() {
     if (!control_.hwnd() || !selection_ || !magnifier_ || !fsm_) return;
     const RenderStats stats = render_ ? render_->stats() : RenderStats{};
-    control_.sync(config_, fsm_->state(), stats, selection_->current().bounds_px,
+    control_.sync(config_, fsm_->state(), stats, active_selection_for_render().bounds_px,
                   magnifier_->output_rect(), status_text_,
                   captures_ ? captures_->backend_summary() : "none",
                   captures_ && captures_->using_fallback());

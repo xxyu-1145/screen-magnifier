@@ -1,16 +1,17 @@
 # Status
 
-_Last updated: 2026-12-01 (multi-monitor P0 fixes on top of 1.0.4; `dist/` still holds released 1.0.4)._
+_Last updated: 2026-12-01 (v1.1.0 Tier-1 features B1/B2/B3 implemented on top of committed multi-monitor P0 baseline `377a90f`; `dist/` still holds released 1.0.4)._
 
 ## Where the project stands
 
-The application is **built and verified for the multi-monitor P0 geometry/picker/capture fixes** (release binary `build/magnifier.exe`; `dist/ScreenMagnifier-1.0.4.zip` stays at the released 1.0.4 archive until the next release cut).
+The application has **v1.1.0 Tier-1 features (B1 hotkeys, B2 Follow Cursor / Lens mode, B3 launch at startup + start minimized to tray) built and verified end-to-end on the live asymmetric dual-monitor desktop** (`build/magnifier.exe`; `dist/ScreenMagnifier-1.0.4.zip` stays at the released 1.0.4 archive until the next release cut).
 
 ```
 package:    ./build.sh package      -> dist/ScreenMagnifier.exe + .zip
 build:      ./build.sh release
 tests:      ./build.sh test
-            python tests/verify_multimonitor.py
+            python tests/verify_v110.py --require-live-cursor
+            python tests/verify_multimonitor.py --require-pixels
             python tests/verify_package.py
             python tests/verify_features.py
             python tests/verify_picker.py
@@ -26,18 +27,35 @@ tests:      ./build.sh test
 
 | Suite | Result |
 |---|---|
-| `build.sh test` | **3522 / 3522** core checks pass (+19 asymmetric multi-monitor dead-zone snap checks) |
-| `verify_multimonitor.py` | **PASS (4/4, 0 skipped)** on real asymmetric dual monitors (`--require-pixels`): [1] secondary-monitor picker hint bar & confirm click PASS; [2] first-run size, ResetSelection on primary work area, and dead-zone auto-snap PASS; [3] secondary `DISPLAY2` (`rot=270`, negative coords) pixel-exact 2× (`mean_abs_diff=0.00`); [4] cross-monitor seam stitching (`DISPLAY2 rot=270 \| DISPLAY1 rot=0` across `x=0`) pixel-exact 2× (`left_diff=0.00, right_diff=0.00, full_diff=0.00`) |
-| `verify_picker.py` | **PASS (3/3)** on real asymmetric dual monitors (`2560×1440 rot=0` + `1600×2560 rot=270 @ (-1600,-484)`), updated for per-monitor work-area hint bar & negative virtual origin |
+| `build.sh test` | **3957 / 3957** core checks pass (+435 checks for B1 22-action indices/uniqueness/legacy upgrade, B2 cursor-centred geometry & dwell isolation, cursor overlay dest mapping, B3 config round-trip) |
+| `verify_v110.py --require-live-cursor` | **PASS (0 skipped)** on live asymmetric dual monitors: OS registration (`Ctrl+Alt+G/F`, `Ctrl+Alt+Shift+1..4`, `Ctrl+Alt+Z` free); 22 hotkey fields; ZH/EN 8-card layout (`1315×1002`, zero clip/overlap); `PickRegion` & `RecallSlot1/2`; Follow Cursor live tracking on primary `(600,400)` and rotated secondary `(-800,796)` with 0 px error, fixed output window, zoom-in-place, lossless restore & unpolluted slots 1~4; Show cursor & Scale cursor controls/enable-gating/persistence; `HKCU\...\Run` write/quote/delete; `--minimized` & `start_minimized_to_tray` silent launch at **0.00 %** idle CPU + tray wake-up |
+| `verify_multimonitor.py --require-pixels` | **PASS (4/4, 0 skipped)** on live asymmetric dual monitors (`DXGI Desktop Duplication x2`) |
+| `verify_picker.py` | **PASS (3/3)** on live asymmetric dual monitors |
 | `verify_resolutions.py` | **39 / 39** (1.0.4 baseline; negative virtual-origin crop offset fixed in harness) |
 | `verify_rotation.py` | **PASS at orientations 90 and 270**, pixel-exact at 2× (mean abs diff 0.00); 180 refused by driver |
-| `verify_features.py` | **PASS, sixteen sections** on real asymmetric dual monitors (2026-12-01) |
-| `verify_runtime.py` | **22 / 22** acceptance checks (1.0.4 baseline) |
-| `verify_visual.py` | **PASS (5/5)** on real asymmetric dual monitors (2026-12-01): all four shapes + `Resize keeps the zoom` (`3.35` vs `39.21`), with `DXGI Desktop Duplication x2` |
+| `verify_features.py` | **PASS (16/16)** on live asymmetric dual monitors (`1315×959` landscape settings window, `0.00/ch` ZH→EN fresh-paint match, scrollbar reachability) |
+| `verify_runtime.py` | **PASS (22/22)** acceptance checks on live desktop |
+| `verify_visual.py` | **PASS (5/5)** on live asymmetric dual monitors (`DXGI Desktop Duplication x2`) |
 | `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off (1.0.4 baseline) |
-| `verify_stress.py` | 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged (1.0.4 baseline) |
+| `verify_stress.py` | **PASS** — 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged |
 | `verify_package.py` | **PASS** on the repackaged 1.0.4 archive (negative virtual-origin crop offset fixed in harness) |
 | `tools/check_resources.py` | **PASS** on freshly built `build/magnifier.exe`: 7 icons, group icon 1, manifest 1; shell reports the icon |
+
+## The v1.1.0 Tier-1 revision (Scheme B, 2026-12-01)
+
+* **B1 — High-frequency global hotkeys (`events.h`, `event_bus.cpp`, `config.*`, `i18n.*`, `app_host.cpp`, `control_window.cpp`)**:
+  * Appended six `HotkeyAction` entries strictly after `Quit = 15` (`PickRegion = 16`, `RecallSlot1..4 = 17..20`, `ToggleFollowCursor = 21`, `Count = 22`), preserving `0..15` indices for all existing harnesses and `WM_HOTKEY` ids.
+  * Shipped non-conflicting defaults (`Ctrl+Alt+G`, `Ctrl+Alt+F`, `Ctrl+Alt+Shift+1..4`; `Ctrl+Alt+Z`/`N` untouched); legacy `config.json` files inherit defaults cleanly.
+  * Decoupled settings-window display order (`kHk1Order` / `kHk2Order`, 11 + 11 rows) from enum values and added full ZH/EN labels.
+* **B2 — Follow Cursor / Lens mode (`types.h`, `input.*`, `tray.*`, `app_host.*`, `control_window.*`)**:
+  * Pure `center_rect_on()` / `follow_cursor_selection()` derive transient cursor-centred sampling rects in `AppHost::publish_snapshot()` without mutating `SelectionController` or saved slots `1~4`, reusing `RenderService`'s multi-monitor & `GpuFrame::rotation` pipeline untouched.
+  * `InputThread::set_cursor_tracking()` uses `GetCursorPos` (never `WH_MOUSE_LL`), switches poll interval dynamically (`0 ms` idle / `50 ms` edge-dwell / `16 ms` active follow), suppresses stationary publishes, and tags follow-only ticks (`has_dwell = false`) so `EdgeArmed` is never disturbed.
+  * Accessible via global hotkey, settings checkbox (Interaction card), and checked tray menu item (`CmdToggleFollowCursor`); zooming in follow mode preserves the lens window size, and picking/recalling/resetting a fixed selection exits follow mode automatically.
+  * Added GPU real-cursor overlay (`show_cursor` default `true`, `scale_cursor` default `true`) in `RenderService`: dual-backdrop `DrawIconEx` rasterisation cached by `HCURSOR` (handles both colour alpha cursors and monochrome XOR I-beam cursors with dark-theme halo), masked by `ShapeCoverage()` across DXGI/GDI and `rot=0/90/270`, with live Rendering-card checkboxes (`Show cursor` + `Scale cursor`).
+* **B3 — Launch at startup + start minimized to tray (`platform/autostart.*`, `main.cpp`, `app_host.*`, `control_window.*`)**:
+  * Added per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ScreenMagnifier` helper (quoted executable path, no UAC required) with immediate read-back verification so silent blocks by security software revert the checkbox and surface a status notice instead of false-succeeding.
+  * Added `start_minimized_to_tray` config flag and `--minimized` CLI argument (`CommandLineToArgvW`); silent launch keeps `MagControlWindow` hidden at **0.00 %** idle CPU while tray commands (`CmdSettings`, `CmdToggleFollowCursor`, etc.) and global hotkeys remain active.
+  * Added an 8th balanced **Startup / 启动** card to the bottom of column 0 in `ControlWindow` (verified zero clipping and zero overlap in both Chinese and English).
 
 ## The multi-monitor P0 revision (2026-12-01)
 

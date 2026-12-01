@@ -36,6 +36,14 @@ enum class HotkeyAction : std::uint32_t {
     // the window, which is the thing that actually wanders.
     CenterOutput,
     Quit,
+    // Appended after Quit (= 15) to preserve stable 0..15 hotkey indices used
+    // by existing test harnesses and WM_HOTKEY identifiers.
+    PickRegion,            // 16: open the region picker overlay
+    RecallSlot1,           // 17: switch to saved selection slot 1
+    RecallSlot2,           // 18: switch to saved selection slot 2
+    RecallSlot3,           // 19: switch to saved selection slot 3
+    RecallSlot4,           // 20: switch to saved selection slot 4
+    ToggleFollowCursor,    // 21: toggle Follow Cursor (Lens) mode
     Count,
 };
 
@@ -121,10 +129,14 @@ struct ErrorReported {
 };
 
 // Cursor sampling tick produced by the input thread. Drives edge-dwell
-// recovery without installing a low-level mouse hook.
+// recovery and Follow Cursor (Lens) mode without installing a low-level mouse
+// hook.
 struct CursorSampled {
     PointPx cursor_px;
     std::uint64_t dwell_ms;  // how long the cursor has been on the same edge
+    // True when `dwell_ms` carries a valid edge-dwell sample; false for
+    // follow-cursor-only movement ticks so they cannot perturb EdgeArmed.
+    bool has_dwell{true};
 };
 
 // A user action originating in the settings window or the tray menu.

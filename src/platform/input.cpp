@@ -19,13 +19,15 @@ namespace {
 // unambiguous and cannot collide with ids owned by other code in the process.
 constexpr int kHotkeyBaseId = 0x4000;
 constexpr UINT_PTR kEdgeTimerId = 1;
-constexpr UINT kEdgePollMs = 50;  // requirement 7 measures dwell in 500 ms steps
+constexpr UINT kEdgePollMs = 50;    // requirement 7 measures dwell in 500 ms steps
+constexpr UINT kFollowPollMs = 16;  // ~60 Hz while Follow Cursor is active
 
 // Thread messages: the input thread owns no window, so the owner thread talks
 // to it with PostThreadMessage.
 constexpr UINT kMsgReRegister = WM_APP + 0x101;
 constexpr UINT kMsgSetLowLevel = WM_APP + 0x102;
 constexpr UINT kMsgSuspend = WM_APP + 0x103;
+constexpr UINT kMsgUpdateCursorPoll = WM_APP + 0x104;
 
 // How long the owner thread waits for the input thread before giving up. Both
 // operations are a handful of microsecond-scale Win32 calls, so a timeout only
@@ -52,6 +54,8 @@ std::optional<RectPx> g_requested_zone;
 Px g_requested_band = 0;
 bool g_requested_edge_enabled = false;
 bool g_edge_request = false;
+bool g_requested_follow_enabled = false;
+bool g_follow_request = false;
 
 // Written by register_all and read by the keyboard hook. Both run on the input
 // thread — WH_KEYBOARD_LL callbacks are delivered to the thread that installed
@@ -145,6 +149,8 @@ bool InputThread::start(const std::array<HotkeyChord, kHotkeyCount>& chords, boo
         g_reregister_request = false;
         g_ll_request = false;
         g_edge_request = false;
+        g_follow_request = false;
+        g_requested_follow_enabled = false;
     }
     running_.store(true);
     try {
@@ -261,13 +267,29 @@ void InputThread::set_registration_suspended(bool suspended) {
 }
 
 void InputThread::set_edge_zone(std::optional<RectPx> zone_px, Px band_px, bool enabled) {
-    std::lock_guard<std::mutex> lock(g_channel_mutex);
-    // Applied by poll_cursor on the next tick; the owner thread must not touch
-    // the detector state directly (the header reserves it for this thread).
-    g_requested_zone = zone_px;
-    g_requested_band = band_px;
-    g_requested_edge_enabled = enabled;
-    g_edge_request = true;
+    {
+        std::lock_guard<std::mutex> lock(g_channel_mutex);
+        // Applied on the input thread; the owner thread must not touch the
+        // detector state directly (the header reserves it for this thread).
+        g_requested_zone = zone_px;
+        g_requested_band = band_px;
+        g_requested_edge_enabled = enabled;
+        g_edge_request = true;
+    }
+    if (running_.load() && thread_id_ != 0) {
+        PostThreadMessageW(thread_id_, kMsgUpdateCursorPoll, 0, 0);
+    }
+}
+
+void InputThread::set_cursor_tracking(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lock(g_channel_mutex);
+        g_requested_follow_enabled = enabled;
+        g_follow_request = true;
+    }
+    if (running_.load() && thread_id_ != 0) {
+        PostThreadMessageW(thread_id_, kMsgUpdateCursorPoll, 0, 0);
+    }
 }
 
 std::string InputThread::registration_report() const {
@@ -423,7 +445,7 @@ void InputThread::thread_main() {
     std::vector<HotkeyAction> ignored_conflicts;
     register_all(chords, ignored_conflicts);
 
-    g_edge_timer = SetTimer(nullptr, kEdgeTimerId, kEdgePollMs, nullptr);
+    apply_cursor_poll_requests();
 
     MSG msg{};
     while (running_.load(std::memory_order_relaxed)) {
@@ -513,6 +535,10 @@ void InputThread::thread_main() {
                 g_channel_cv.notify_all();
                 break;
             }
+            case kMsgUpdateCursorPoll: {
+                apply_cursor_poll_requests();
+                break;
+            }
             case WM_TIMER: {
                 if (msg.wParam == static_cast<WPARAM>(g_edge_timer)) poll_cursor();
                 break;
@@ -526,11 +552,16 @@ void InputThread::thread_main() {
         KillTimer(nullptr, g_edge_timer);
         g_edge_timer = 0;
     }
+    poll_interval_ms_ = 0;
     unregister_all();
     ll_enabled_.store(false);
     if (ll_hook_ != nullptr) {
         UnhookWindowsHookEx(ll_hook_);
         ll_hook_ = nullptr;
+    }
+    if (ll_mouse_hook_ != nullptr) {
+        UnhookWindowsHookEx(ll_mouse_hook_);
+        ll_mouse_hook_ = nullptr;
     }
     ll_owner_ = nullptr;
     {
@@ -539,9 +570,23 @@ void InputThread::thread_main() {
     }
 }
 
-void InputThread::poll_cursor() {
+void InputThread::update_poll_timer() {
+    const UINT want_ms = follow_enabled_ ? kFollowPollMs : (edge_enabled_ ? kEdgePollMs : 0u);
+    if (want_ms == poll_interval_ms_) return;
+    if (g_edge_timer != 0) {
+        KillTimer(nullptr, g_edge_timer);
+        g_edge_timer = 0;
+    }
+    if (want_ms != 0) {
+        g_edge_timer = SetTimer(nullptr, kEdgeTimerId, want_ms, nullptr);
+    }
+    poll_interval_ms_ = want_ms;
+}
+
+void InputThread::apply_cursor_poll_requests() {
     bool zone_changed = false;
     bool reported_stay = false;
+    bool follow_turned_on = false;
     {
         std::lock_guard<std::mutex> lock(g_channel_mutex);
         if (g_edge_request) {
@@ -556,54 +601,102 @@ void InputThread::poll_cursor() {
             edge_fired_ = false;
             edge_since_ms_ = 0;
         }
+        if (g_follow_request) {
+            g_follow_request = false;
+            if (g_requested_follow_enabled != follow_enabled_) {
+                follow_enabled_ = g_requested_follow_enabled;
+                have_follow_cursor_ = false;
+                follow_turned_on = follow_enabled_;
+            }
+        }
     }
-    if (!zone_changed && (!edge_enabled_ || !edge_zone_px_.has_value())) return;
+
+    update_poll_timer();
+
+    if (zone_changed && reported_stay) {
+        POINT raw{};
+        if (GetCursorPos(&raw) != FALSE) {
+            const PointPx cursor{raw.x, raw.y};
+            // A new zone ends whatever stay was in progress. If the state
+            // machine was already told about that stay it has to be told it
+            // ended too, otherwise it would keep waiting on a border that no
+            // longer exists.
+            publish_payload(bus_, CursorSampled{cursor, 0, true});
+            if (follow_enabled_) {
+                last_follow_cursor_ = cursor;
+                have_follow_cursor_ = true;
+            }
+            return;
+        }
+    }
+
+    if (follow_turned_on) {
+        POINT raw{};
+        if (GetCursorPos(&raw) != FALSE) {
+            const PointPx cursor{raw.x, raw.y};
+            last_follow_cursor_ = cursor;
+            have_follow_cursor_ = true;
+            publish_payload(bus_, CursorSampled{cursor, 0, false});
+        }
+    }
+}
+
+void InputThread::poll_cursor() {
+    apply_cursor_poll_requests();
+    if (!edge_enabled_ && !follow_enabled_) return;
 
     POINT raw{};
     if (GetCursorPos(&raw) == FALSE) return;
     const PointPx cursor{raw.x, raw.y};
 
-    if (zone_changed) {
-        // A new zone ends whatever stay was in progress. If the state machine
-        // was already told about that stay it has to be told it ended too,
-        // otherwise it would keep waiting on a border that no longer exists.
-        if (reported_stay) publish_payload(bus_, CursorSampled{cursor, 0});
-        return;
-    }
+    bool published = false;
 
-    const RectPx zone = *edge_zone_px_;
-    const Px band = edge_band_px_;
+    if (edge_enabled_ && edge_zone_px_.has_value()) {
+        const RectPx zone = *edge_zone_px_;
+        const Px band = edge_band_px_;
 
-    const bool inside_zone = cursor.x >= zone.left && cursor.x < zone.right &&
-                             cursor.y >= zone.top && cursor.y < zone.bottom;
-    const bool on_border = inside_zone &&
-                           (cursor.x - zone.left < band || zone.right - cursor.x <= band ||
-                            cursor.y - zone.top < band || zone.bottom - cursor.y <= band);
-    const std::uint64_t now = GetTickCount64();
+        const bool inside_zone = cursor.x >= zone.left && cursor.x < zone.right &&
+                                 cursor.y >= zone.top && cursor.y < zone.bottom;
+        const bool on_border = inside_zone &&
+                               (cursor.x - zone.left < band || zone.right - cursor.x <= band ||
+                                cursor.y - zone.top < band || zone.bottom - cursor.y <= band);
+        const std::uint64_t now = GetTickCount64();
 
-    if (on_border) {
-        if (!edge_inside_) {
-            edge_inside_ = true;
+        if (on_border) {
+            if (!edge_inside_) {
+                edge_inside_ = true;
+                edge_fired_ = false;
+                edge_since_ms_ = now;
+                // Nothing is published for dwell on the entry tick: the state
+                // machine reads a zero dwell as "the cursor left the edge", so
+                // a fresh stay must not start by reporting one.
+            } else {
+                // An absolute dwell, not a delta: a dropped event cannot
+                // corrupt the state machine's notion of how long the cursor has
+                // been parked.
+                publish_payload(bus_, CursorSampled{cursor, now - edge_since_ms_, true});
+                edge_fired_ = true;
+                published = true;
+            }
+        } else if (edge_inside_) {
+            // Leaving the band is reported explicitly; a zero dwell is the only
+            // signal that lets the state machine fall back to PassThrough.
+            edge_inside_ = false;
             edge_fired_ = false;
-            edge_since_ms_ = now;
-            // Nothing is published on the entry tick: the state machine reads a
-            // zero dwell as "the cursor left the edge", so a fresh stay must
-            // not start by reporting one.
-            return;
+            edge_since_ms_ = 0;
+            publish_payload(bus_, CursorSampled{cursor, 0, true});
+            published = true;
         }
-        // An absolute dwell, not a delta: a dropped event cannot corrupt the
-        // state machine's notion of how long the cursor has been parked.
-        publish_payload(bus_, CursorSampled{cursor, now - edge_since_ms_});
-        edge_fired_ = true;
-        return;
     }
-    if (edge_inside_) {
-        // Leaving the band is reported explicitly; a zero dwell is the only
-        // signal that lets the state machine fall back to PassThrough.
-        edge_inside_ = false;
-        edge_fired_ = false;
-        edge_since_ms_ = 0;
-        publish_payload(bus_, CursorSampled{cursor, 0});
+
+    if (follow_enabled_) {
+        if (!have_follow_cursor_ || cursor != last_follow_cursor_) {
+            last_follow_cursor_ = cursor;
+            have_follow_cursor_ = true;
+            if (!published) {
+                publish_payload(bus_, CursorSampled{cursor, 0, false});
+            }
+        }
     }
 }
 

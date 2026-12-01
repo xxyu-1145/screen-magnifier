@@ -1166,6 +1166,153 @@ void test_multimonitor_dead_zone_snap() {
     CHECK(mag::ensure_rect_on_monitors(dead_below, none, 1) == dead_below);
 }
 
+void test_v110_features() {
+    // --- B1: appended hotkey indices, uniqueness, and old-config compat ---
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::Quit) == 15u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::PickRegion) == 16u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot1) == 17u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot2) == 18u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot3) == 19u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot4) == 20u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFollowCursor) == 21u);
+    CHECK(mag::kHotkeyCount == 22u);
+
+    const mag::AppConfig defaults = mag::AppConfig::defaults();
+    for (std::size_t i = 0; i < mag::kHotkeyCount; ++i) {
+        const auto action = static_cast<mag::HotkeyAction>(i);
+        const char* name = mag::hotkey_action_name(action);
+        CHECK(name != nullptr && std::strcmp(name, "?") != 0);
+        mag::HotkeyAction parsed{};
+        CHECK(mag::hotkey_action_from_name(name, parsed));
+        CHECK(parsed == action);
+        // Every default chord must be distinct so no two actions collide.
+        for (std::size_t j = i + 1; j < mag::kHotkeyCount; ++j) {
+            CHECK(!(defaults.hotkeys[i] == defaults.hotkeys[j]));
+        }
+        // Reserved by verify_runtime.py (Ctrl+Alt+Z must stay unbound; N is rebind target).
+        CHECK(!(defaults.hotkeys[i] == (mag::HotkeyChord{0x0003u, 'Z'})));
+        CHECK(!(defaults.hotkeys[i] == (mag::HotkeyChord{0x0003u, 'N'})));
+    }
+
+    // Legacy v1.0.4 config.json lacking the 6 new hotkeys and B2/B3 booleans
+    // must upgrade cleanly on top of AppConfig::defaults().
+    const std::string legacy_json = R"({
+      "version": 1,
+      "factor_q16": 196608,
+      "hotkeys": {
+        "ToggleMagnifier": [3, 77],
+        "Quit": [3, 81]
+      }
+    })";
+    mag::AppConfig upgraded = mag::AppConfig::defaults();
+    CHECK(mag::from_json(legacy_json, upgraded));
+    CHECK(upgraded.factor_q16 == 196608u);
+    CHECK(!upgraded.follow_cursor);
+    CHECK(!upgraded.launch_at_startup);
+    CHECK(!upgraded.start_minimized_to_tray);
+    CHECK(upgraded.show_cursor);
+    CHECK(upgraded.scale_cursor);
+    CHECK(upgraded.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::PickRegion)] ==
+          defaults.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::PickRegion)]);
+    CHECK(upgraded.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::ToggleFollowCursor)] ==
+          defaults.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::ToggleFollowCursor)]);
+    CHECK(upgraded.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::RecallSlot1)] ==
+          defaults.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::RecallSlot1)]);
+
+    // --- B2: Follow Cursor geometry and state-machine dwell isolation ---
+    const mag::RectPx centered = mag::center_rect_on(mag::SizePx{320, 240}, mag::PointPx{1000, 600});
+    CHECK(centered == (mag::RectPx{840, 480, 1160, 720}));
+
+    // Negative multi-monitor coordinates and cross-monitor seam at x=0.
+    const mag::RectPx neg = mag::center_rect_on(mag::SizePx{320, 240}, mag::PointPx{-800, -200});
+    CHECK(neg == (mag::RectPx{-960, -320, -640, -80}));
+    const mag::RectPx seam = mag::center_rect_on(mag::SizePx{200, 100}, mag::PointPx{0, 50});
+    CHECK(seam == (mag::RectPx{-100, 0, 100, 100}));
+
+    // Extreme coordinates saturate cleanly without signed integer overflow.
+    const mag::RectPx near_min =
+        mag::center_rect_on(mag::SizePx{400, 400}, mag::PointPx{-2147483647, -2147483647});
+    CHECK(mag::width_of(near_min) == 400);
+    CHECK(mag::height_of(near_min) == 400);
+
+    // follow_cursor_selection keeps shape and corner radius intact without mutating base.
+    const mag::SelectionConfig base_sel{
+        mag::RectPx{100, 100, 420, 340}, mag::SelectionShape::RoundedRectangle, 24};
+    const mag::SelectionConfig lens_sel =
+        mag::follow_cursor_selection(base_sel, mag::PointPx{-500, 250});
+    CHECK(lens_sel.bounds_px == (mag::RectPx{-660, 130, -340, 370}));
+    CHECK(lens_sel.shape == mag::SelectionShape::RoundedRectangle);
+    CHECK(lens_sel.corner_radius_px == 24);
+    CHECK(base_sel.bounds_px == (mag::RectPx{100, 100, 420, 340}));
+
+    // Non-dwell cursor movement ticks (has_dwell=false) must not disarm EdgeArmed.
+    {
+        RecordingBus bus;
+        FakeOverlay overlay;
+        FakeCapture capture;
+        mag::InteractionStateMachine fsm(bus, overlay, capture);
+        fsm.request_toggle();
+        fsm.request_pass_through(true);
+        CHECK(fsm.dispatch(mag::make_event(mag::CursorSampled{mag::PointPx{10, 10}, 600, true})) ==
+              mag::InteractionState::EdgeArmed);
+        CHECK(fsm.dispatch(mag::make_event(mag::CursorSampled{mag::PointPx{12, 10}, 0, false})) ==
+              mag::InteractionState::EdgeArmed);
+        CHECK(fsm.dispatch(mag::make_event(mag::CursorSampled{mag::PointPx{500, 500}, 0, true})) ==
+              mag::InteractionState::PassThrough);
+    }
+
+    // --- B2 & B3 config persistence round-trip ---
+    mag::AppConfig cfg = mag::AppConfig::defaults();
+    CHECK(!cfg.follow_cursor);
+    CHECK(!cfg.launch_at_startup);
+    CHECK(!cfg.start_minimized_to_tray);
+    CHECK(cfg.show_cursor);
+    CHECK(cfg.scale_cursor);
+    cfg.follow_cursor = true;
+    cfg.launch_at_startup = true;
+    cfg.start_minimized_to_tray = true;
+    cfg.show_cursor = false;
+    cfg.scale_cursor = false;
+    mag::AppConfig back = mag::AppConfig::defaults();
+    CHECK(mag::from_json(mag::to_json(cfg), back));
+    CHECK(back.follow_cursor);
+    CHECK(back.launch_at_startup);
+    CHECK(back.start_minimized_to_tray);
+    CHECK(!back.show_cursor);
+    CHECK(!back.scale_cursor);
+
+    // --- Cursor overlay destination mapping (scaled & unscaled, negative coords) ---
+    {
+        const mag::RectPx vis_src{100, 200, 420, 440};   // 320x240 visible desktop
+        const mag::RectPx dst{0, 0, 1280, 960};          // 4x zoom
+        // Scaled 4x: cursor 32x32 with hotspot (5, 7) at (260, 320) -> src rect (255,313)-(287,345)
+        // Mapped to client: ((255-100)*4, (313-200)*4) = (620, 452), size 128x128.
+        const mag::RectPx scaled_rc = mag::compute_cursor_dest_rect(
+            mag::PointPx{260, 320}, mag::PointPx{5, 7}, mag::SizePx{32, 32}, vis_src, dst, true);
+        CHECK(scaled_rc == (mag::RectPx{620, 452, 748, 580}));
+
+        // Unscaled (native 32x32): hotspot (5, 7) lands on centre of magnified pixel
+        // (260-100)*4 + 2 = 642, (320-200)*4 + 2 = 482 -> top-left (637, 475), size 32x32.
+        const mag::RectPx native_rc = mag::compute_cursor_dest_rect(
+            mag::PointPx{260, 320}, mag::PointPx{5, 7}, mag::SizePx{32, 32}, vis_src, dst, false);
+        CHECK(native_rc == (mag::RectPx{637, 475, 669, 507}));
+
+        // Negative multi-monitor coordinates (secondary display at x < 0, y < 0), 2x zoom.
+        const mag::RectPx neg_src{-1000, -400, -800, -200};
+        const mag::RectPx neg_dst{0, 0, 400, 400};
+        const mag::RectPx neg_cur = mag::compute_cursor_dest_rect(
+            mag::PointPx{-900, -300}, mag::PointPx{0, 0}, mag::SizePx{32, 32}, neg_src, neg_dst,
+            true);
+        CHECK(neg_cur == (mag::RectPx{200, 200, 264, 264}));
+
+        // Cursor completely outside visible source returns empty rect.
+        CHECK(mag::is_empty(mag::compute_cursor_dest_rect(
+            mag::PointPx{900, 900}, mag::PointPx{0, 0}, mag::SizePx{32, 32}, vis_src, dst, true)));
+        CHECK(mag::is_empty(mag::compute_cursor_dest_rect(
+            mag::PointPx{900, 900}, mag::PointPx{0, 0}, mag::SizePx{32, 32}, vis_src, dst, false)));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1182,6 +1329,7 @@ int main() {
     test_display_adaptation();
     test_hostile_config_input();
     test_multimonitor_dead_zone_snap();
+    test_v110_features();
     test_viewport();
     test_ratio_lock();
     test_hotkey_text();

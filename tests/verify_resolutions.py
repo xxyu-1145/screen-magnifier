@@ -383,6 +383,7 @@ def seed_config(factor: int, win_x: int, win_y: int) -> None:
     cfg["scale_filter"] = "Point"
     # See verify_visual.py: exclusion would hide the window from the screenshot.
     cfg["exclude_self_from_capture"] = False
+    cfg["show_cursor"] = False
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 

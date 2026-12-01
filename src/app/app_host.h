@@ -89,8 +89,10 @@ public:
     AppHost& operator=(const AppHost&) = delete;
 
     // Loads config, brings up DPI awareness, creates windows and services.
+    // When `start_minimized_cli` is true (or `config_.start_minimized_to_tray`
+    // is enabled), the settings window stays hidden while the tray icon runs.
     // Returns false (with a message in last_error()) when startup must abort.
-    bool initialize();
+    bool initialize(bool start_minimized_cli = false);
 
     // Runs the message loop until the user quits.
     int run();
@@ -115,6 +117,11 @@ private:
     // --- operations ---
     void toggle_magnifier();
     void set_pass_through(bool enable);
+    void set_follow_cursor(bool enable, bool persist = true);
+    void set_launch_at_startup_pref(bool enable);
+    void set_start_minimized_pref(bool enable);
+    void sync_cursor_tracking();
+    SelectionConfig active_selection_for_render() const;
     void set_shape(SelectionShape shape);
     void cycle_shape();
     void set_factor(Q16 factor);
@@ -203,7 +210,10 @@ private:
     std::vector<std::chrono::steady_clock::time_point> renderer_restarts_;
 
     UINT_PTR pump_timer_{0};
+    UINT pump_timer_period_ms_{0};
     HWND pump_hwnd_{nullptr};
+    PointPx follow_cursor_px_{};
+    bool have_follow_cursor_{false};
     std::atomic<bool> shutting_down_{false};
     std::string status_text_;
     // A transient message (capture lost, hotkey conflicts) that survives

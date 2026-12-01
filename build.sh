@@ -65,6 +65,7 @@ SOURCES=(
   "$ROOT/src/core/i18n.cpp"
   "$ROOT/src/platform/topology.cpp"
   "$ROOT/src/platform/app_icon.cpp"
+  "$ROOT/src/platform/autostart.cpp"
   "$ROOT/src/platform/input.cpp"
   "$ROOT/src/platform/tray.cpp"
   "$ROOT/src/capture/dxgi_capture.cpp"

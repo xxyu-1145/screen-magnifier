@@ -165,6 +165,8 @@ void TrayIcon::show_context_menu() {
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdPickRegion), tr(Str::TrayPickRegion));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdTogglePassThrough),
                 tr(Str::TrayClickThrough));
+    AppendMenuW(menu, MF_STRING | (follow_cursor_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdToggleFollowCursor), tr(Str::TrayFollowCursor));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdCycleShape), tr(Str::TrayCycleShape));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdSettings), tr(Str::TraySettings));

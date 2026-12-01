@@ -593,6 +593,7 @@ def seed_pixel_config(sel: tuple[int, int, int, int], win_pos: tuple[int, int], 
     cfg["scale_filter"] = "Point"
     cfg["exclude_self_from_capture"] = False
     cfg["show_border"] = False
+    cfg["show_cursor"] = False
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 

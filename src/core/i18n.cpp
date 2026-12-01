@@ -140,6 +140,12 @@ Str hotkey_label(HotkeyAction action) noexcept {
         case HotkeyAction::ResetSelection: return Str::HkResetSelection;
         case HotkeyAction::CenterOutput: return Str::HkCenterOutput;
         case HotkeyAction::Quit: return Str::HkQuit;
+        case HotkeyAction::PickRegion: return Str::HkPickRegion;
+        case HotkeyAction::RecallSlot1: return Str::HkRecallSlot1;
+        case HotkeyAction::RecallSlot2: return Str::HkRecallSlot2;
+        case HotkeyAction::RecallSlot3: return Str::HkRecallSlot3;
+        case HotkeyAction::RecallSlot4: return Str::HkRecallSlot4;
+        case HotkeyAction::ToggleFollowCursor: return Str::HkToggleFollowCursor;
         case HotkeyAction::Count: break;
     }
     return Str::HkQuit;

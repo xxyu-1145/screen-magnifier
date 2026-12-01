@@ -171,6 +171,14 @@ float4 PS(VSOut i) : SV_Target
     if (coverage <= 0.0005)
         discard;
 
+    // Cursor overlay pass (shape_params.w > 1.5): g_source holds a premultiplied
+    // BGRA cursor bitmap, masked cleanly by the window aperture.
+    if (shape_params.w > 1.5)
+    {
+        float4 cur = g_source.Sample(g_sampler, i.uv);
+        return cur * coverage;
+    }
+
     float3 rgb = g_source.Sample(g_sampler, i.uv).rgb;
     if (shape_params.w > 0.5)
         rgb = SampleSmoothed(i.uv);
@@ -263,6 +271,8 @@ struct RenderService::Impl {
     std::atomic<int> pending_client_h{0};
     std::atomic<int> target_fps{60};
     std::atomic<int> filter{static_cast<int>(ScaleFilter::Auto)};
+    std::atomic<bool> show_cursor{true};
+    std::atomic<bool> scale_cursor{true};
 
     // D3D objects. All touched only by the render thread.
     ID3D11Device* device{nullptr};
@@ -280,6 +290,13 @@ struct RenderService::Impl {
     ID3D11Buffer* cbuffer{nullptr};
     ID3D11RasterizerState* raster{nullptr};
     ID3D11BlendState* blend{nullptr};
+
+    // Cached rasterised Windows cursor texture (rebuilt only when HCURSOR changes).
+    HCURSOR cached_cursor_handle{nullptr};
+    ID3D11Texture2D* cursor_tex{nullptr};
+    ID3D11ShaderResourceView* cursor_srv{nullptr};
+    SizePx cursor_size_px{};
+    PointPx cursor_hotspot_px{};
 
     // GPU timing, so the reported figure is a measurement rather than a guess.
     ID3D11Query* disjoint_query{nullptr};
@@ -692,6 +709,11 @@ struct RenderService::Impl {
             }
         };
         rel(rtv);
+        rel(cursor_srv);
+        rel(cursor_tex);
+        cached_cursor_handle = nullptr;
+        cursor_size_px = SizePx{};
+        cursor_hotspot_px = PointPx{};
         rel(blend);
         rel(raster);
         rel(cbuffer);
@@ -779,6 +801,224 @@ struct RenderService::Impl {
                 if (factor != 0 && (factor % kQ16One) == 0) return sampler_point;
                 return sampler_linear;
         }
+    }
+
+    // Rasterises `hcursor` into a premultiplied BGRA D3D11 texture using a
+    // dual black/white backdrop pass so alpha-blended colour cursors AND
+    // monochrome XOR cursors (such as the I-beam text cursor) both render
+    // cleanly without relying on DXGI pointer shapes or GDI desktop capture.
+    bool ensure_cursor_texture(HCURSOR hcursor) {
+        if (!device || !hcursor) return false;
+        if (hcursor == cached_cursor_handle && cursor_srv != nullptr) return true;
+
+        if (cursor_srv) {
+            cursor_srv->Release();
+            cursor_srv = nullptr;
+        }
+        if (cursor_tex) {
+            cursor_tex->Release();
+            cursor_tex = nullptr;
+        }
+        cached_cursor_handle = nullptr;
+        cursor_size_px = SizePx{};
+        cursor_hotspot_px = PointPx{};
+
+        ICONINFO ii{};
+        if (::GetIconInfo(hcursor, &ii) == FALSE) return false;
+
+        int w = ::GetSystemMetrics(SM_CXCURSOR);
+        int h = ::GetSystemMetrics(SM_CYCURSOR);
+        BITMAP bm{};
+        if (ii.hbmColor && ::GetObjectW(ii.hbmColor, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 &&
+            bm.bmHeight != 0) {
+            w = bm.bmWidth;
+            h = bm.bmHeight < 0 ? -bm.bmHeight : bm.bmHeight;
+        } else if (ii.hbmMask && ::GetObjectW(ii.hbmMask, sizeof(bm), &bm) > 0 && bm.bmWidth > 0 &&
+                   bm.bmHeight != 0) {
+            w = bm.bmWidth;
+            const int mh = bm.bmHeight < 0 ? -bm.bmHeight : bm.bmHeight;
+            h = std::max(1, mh / 2);
+        }
+        const PointPx hotspot{static_cast<Px>(ii.xHotspot), static_cast<Px>(ii.yHotspot)};
+        if (ii.hbmMask) ::DeleteObject(ii.hbmMask);
+        if (ii.hbmColor) ::DeleteObject(ii.hbmColor);
+
+        w = std::clamp(w, 1, 256);
+        h = std::clamp(h, 1, 256);
+
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;  // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        HDC screen_dc = ::GetDC(nullptr);
+        HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+        if (screen_dc) ::ReleaseDC(nullptr, screen_dc);
+        if (!mem_dc) return false;
+
+        void* bits_black_raw = nullptr;
+        void* bits_white_raw = nullptr;
+        HBITMAP dib_black = ::CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits_black_raw,
+                                               nullptr, 0);
+        HBITMAP dib_white = ::CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits_white_raw,
+                                               nullptr, 0);
+        if (!dib_black || !dib_white || !bits_black_raw || !bits_white_raw) {
+            if (dib_black) ::DeleteObject(dib_black);
+            if (dib_white) ::DeleteObject(dib_white);
+            ::DeleteDC(mem_dc);
+            return false;
+        }
+
+        const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+        auto* black_px = static_cast<std::uint32_t*>(bits_black_raw);
+        auto* white_px = static_cast<std::uint32_t*>(bits_white_raw);
+        std::fill_n(black_px, count, 0x00000000u);
+        std::fill_n(white_px, count, 0x00FFFFFFu);
+
+        HGDIOBJ old = ::SelectObject(mem_dc, dib_black);
+        ::DrawIconEx(mem_dc, 0, 0, hcursor, w, h, 0, nullptr, DI_NORMAL);
+        ::SelectObject(mem_dc, dib_white);
+        ::DrawIconEx(mem_dc, 0, 0, hcursor, w, h, 0, nullptr, DI_NORMAL);
+        ::SelectObject(mem_dc, old);
+
+        std::vector<std::uint32_t> out(count, 0u);
+        std::vector<std::uint8_t> xor_mask(count, 0u);
+        bool any_xor = false;
+
+        for (std::size_t i = 0; i < count; ++i) {
+            const std::uint32_t cb = black_px[i];
+            const std::uint32_t cw = white_px[i];
+            const int bb = static_cast<int>(cb & 0xFFu);
+            const int bg = static_cast<int>((cb >> 8) & 0xFFu);
+            const int br = static_cast<int>((cb >> 16) & 0xFFu);
+            const int wb = static_cast<int>(cw & 0xFFu);
+            const int wg = static_cast<int>((cw >> 8) & 0xFFu);
+            const int wr = static_cast<int>((cw >> 16) & 0xFFu);
+
+            if (wb >= bb && wg >= bg && wr >= br) {
+                const int diff = std::max({wb - bb, wg - bg, wr - br});
+                const int a = std::clamp(255 - diff, 0, 255);
+                if (a == 0) {
+                    out[i] = 0u;
+                } else {
+                    const std::uint32_t pb = static_cast<std::uint32_t>(std::min(bb, a));
+                    const std::uint32_t pg = static_cast<std::uint32_t>(std::min(bg, a));
+                    const std::uint32_t pr = static_cast<std::uint32_t>(std::min(br, a));
+                    out[i] = pb | (pg << 8) | (pr << 16) | (static_cast<std::uint32_t>(a) << 24);
+                }
+            } else {
+                // Monochrome XOR pixel (e.g. I-beam): draw high-contrast dark core.
+                out[i] = 0xFF141414u;
+                xor_mask[i] = 1u;
+                any_xor = true;
+            }
+        }
+
+        // Give XOR-only cursors (like I-beam) a crisp 1-px light halo on
+        // adjacent transparent pixels so they stay readable over dark themes.
+        if (any_xor) {
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t idx = static_cast<std::size_t>(y) * w + x;
+                    if (out[idx] != 0u) continue;
+                    const bool near_xor =
+                        (x > 0 && xor_mask[idx - 1]) || (x + 1 < w && xor_mask[idx + 1]) ||
+                        (y > 0 && xor_mask[idx - w]) || (y + 1 < h && xor_mask[idx + w]);
+                    if (near_xor) out[idx] = 0xDCE8E8E8u;  // premul ~86% white halo
+                }
+            }
+        }
+
+        ::DeleteObject(dib_black);
+        ::DeleteObject(dib_white);
+        ::DeleteDC(mem_dc);
+
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = static_cast<UINT>(w);
+        td.Height = static_cast<UINT>(h);
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_IMMUTABLE;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = out.data();
+        init.SysMemPitch = static_cast<UINT>(w * 4);
+
+        if (FAILED(device->CreateTexture2D(&td, &init, &cursor_tex)) || !cursor_tex) {
+            return false;
+        }
+        if (FAILED(device->CreateShaderResourceView(cursor_tex, nullptr, &cursor_srv)) ||
+            !cursor_srv) {
+            cursor_tex->Release();
+            cursor_tex = nullptr;
+            return false;
+        }
+        cached_cursor_handle = hcursor;
+        cursor_size_px = SizePx{w, h};
+        cursor_hotspot_px = hotspot;
+        return true;
+    }
+
+    void draw_cursor_overlay(const RectPx& visible_src, const RectPx& dest, const RectPx& mask_rect,
+                             float shape_id, float corner_px) {
+        if (!show_cursor.load(std::memory_order_relaxed)) return;
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (::GetCursorInfo(&ci) == FALSE || (ci.flags & CURSOR_SHOWING) == 0 || !ci.hCursor) {
+            return;
+        }
+        if (!ensure_cursor_texture(ci.hCursor)) return;
+
+        const bool scaled = scale_cursor.load(std::memory_order_relaxed);
+        const RectPx cur_dest = compute_cursor_dest_rect(
+            PointPx{ci.ptScreenPos.x, ci.ptScreenPos.y}, cursor_hotspot_px, cursor_size_px,
+            visible_src, dest, scaled);
+        if (is_empty(cur_dest)) return;
+
+        ShaderParams params{};
+        params.dest_rect[0] = static_cast<float>(cur_dest.left);
+        params.dest_rect[1] = static_cast<float>(cur_dest.top);
+        params.dest_rect[2] = static_cast<float>(cur_dest.right);
+        params.dest_rect[3] = static_cast<float>(cur_dest.bottom);
+        params.uv_origin[0] = 0.0f;
+        params.uv_origin[1] = 0.0f;
+        params.uv_origin[2] = 1.0f;
+        params.uv_origin[3] = 0.0f;
+        params.uv_dy[0] = 0.0f;
+        params.uv_dy[1] = 1.0f;
+        params.mask_rect[0] = static_cast<float>(mask_rect.left);
+        params.mask_rect[1] = static_cast<float>(mask_rect.top);
+        params.mask_rect[2] = static_cast<float>(mask_rect.right);
+        params.mask_rect[3] = static_cast<float>(mask_rect.bottom);
+        params.shape_params[0] = shape_id;
+        params.shape_params[1] = corner_px;
+        params.shape_params[2] = 0.0f;
+        params.shape_params[3] = 2.0f;  // cursor overlay mode in PS
+        params.viewport_size[0] = static_cast<float>(client_w);
+        params.viewport_size[1] = static_cast<float>(client_h);
+        params.viewport_size[2] = 1.0f / static_cast<float>(client_w);
+        params.viewport_size[3] = 1.0f / static_cast<float>(client_h);
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(context->Map(cbuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            std::memcpy(mapped.pData, &params, sizeof(params));
+            context->Unmap(cbuffer, 0);
+        }
+
+        // Unscaled cursor renders pixel-exact with point sampling; magnified
+        // cursor uses bilinear sampling for smooth edges.
+        ID3D11SamplerState* cur_sampler = scaled ? sampler_linear : sampler_point;
+        context->PSSetSamplers(0, 1, &cur_sampler);
+        context->PSSetShaderResources(0, 1, &cursor_srv);
+        context->Draw(4, 0);
+        ID3D11ShaderResourceView* none = nullptr;
+        context->PSSetShaderResources(0, 1, &none);
     }
 
     void render_frame(const RenderSnapshot& snap) {
@@ -961,6 +1201,9 @@ struct RenderService::Impl {
             if (mutex) mutex->ReleaseSync(0);
             ++drawn;
         }
+        if (drawn > 0) {
+            draw_cursor_overlay(visible_src, dest, mask_rect, shape_id, corner_px);
+        }
         end_gpu_timer();
         if (drawn == 0) stats.frames_skipped++;
     }
@@ -1020,6 +1263,8 @@ RenderService::RenderService(const Config& cfg, SnapshotMailbox& mailbox)
     impl_->mailbox = &mailbox;
     impl_->target_fps = cfg.target_fps;
     impl_->filter = static_cast<int>(cfg.filter);
+    impl_->show_cursor = cfg.show_cursor;
+    impl_->scale_cursor = cfg.scale_cursor;
     impl_->fps_window_start = std::chrono::steady_clock::now();
 }
 
@@ -1056,6 +1301,16 @@ void RenderService::set_exclude_from_capture(bool enable) noexcept {
         SetWindowDisplayAffinity(impl_->cfg.hwnd,
                                  enable ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
     }
+}
+
+void RenderService::set_show_cursor(bool enable) noexcept {
+    impl_->cfg.show_cursor = enable;
+    impl_->show_cursor.store(enable, std::memory_order_relaxed);
+}
+
+void RenderService::set_scale_cursor(bool enable) noexcept {
+    impl_->cfg.scale_cursor = enable;
+    impl_->scale_cursor.store(enable, std::memory_order_relaxed);
 }
 
 RenderStats RenderService::stats() const noexcept {

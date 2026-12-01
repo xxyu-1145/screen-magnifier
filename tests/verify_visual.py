@@ -215,6 +215,7 @@ def seed_config(shape: str) -> dict:
     # turns the exclusion off -- safe here because the pattern and the magnifier
     # window do not overlap.
     cfg["exclude_self_from_capture"] = False
+    cfg["show_cursor"] = False
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
 
@@ -430,10 +431,16 @@ def content_diff(shot: Image.Image, rect: tuple[int, int, int, int], factor: flo
     cx, cy = SRC_X + SRC_W / 2.0, SRC_Y + SRC_H / 2.0
     window = crop_virtual(shot, (wx0, wy0, wx1, wy1))
     best = float("inf")
+    # Convert to integer *before* adding dx/dy: Python 3's round() uses
+    # round-half-to-even, so when vis_w is odd (e.g. 365 -> cx - vis_w/2 =
+    # 177.5), round(177.5 + dx) maps every dx in -2..2 to even integers
+    # {176, 176, 178, 178, 180} and skips the true floor_div coordinate 177.
+    base_x = int(cx - vis_w / 2.0)
+    base_y = int(cy - vis_h / 2.0)
     for dx in (-2, -1, 0, 1, 2):
         for dy in (-2, -1, 0, 1, 2):
-            vx = int(round(cx - vis_w / 2.0 + dx))
-            vy = int(round(cy - vis_h / 2.0 + dy))
+            vx = base_x + dx
+            vy = base_y + dy
             expected = crop_virtual(shot, (vx, vy, vx + int(vis_w), vy + int(vis_h))) \
                            .resize((ww, wh), Image.NEAREST)
             best = min(best, mean_abs_diff(expected, window))
@@ -450,7 +457,15 @@ def run_viewport_case() -> bool:
     the first frame.
     """
     print("\n=== resizing the window does not change the magnification ===")
-    seed_config("Rectangle")
+    cfg = seed_config("Rectangle")
+    # Place the starting window vertically centred inside the primary work area
+    # so enlarging it around its centre stays well above the taskbar (y < work_h)
+    # instead of dipping behind Windows 11's topmost taskbar when settings focus.
+    work = wt.RECT()
+    u.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)  # SPI_GETWORKAREA
+    work_h = max(960, work.bottom - work.top)
+    cfg["output_position_px"] = [WIN_X, max(40, work.top + (work_h - SRC_H * FACTOR) // 2)]
+    CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     app = None
     try:
         app = launch()
@@ -535,8 +550,9 @@ def main() -> int:
     results: dict[str, bool] = {}
     try:
         time.sleep(1.0)
-        for shape in ("Rectangle", "Circle", "Ellipse", "RoundedRectangle"):
-            results[shape] = run_case(shape)
+        if "--viewport-only" not in sys.argv[1:]:
+            for shape in ("Rectangle", "Circle", "Ellipse", "RoundedRectangle"):
+                results[shape] = run_case(shape)
         results["Resize keeps the zoom"] = run_viewport_case()
     finally:
         try:

@@ -71,6 +71,11 @@ public:
     // desktop physical pixels. Disabled when `enabled` is false.
     void set_edge_zone(std::optional<RectPx> zone_px, Px band_px, bool enabled);
 
+    // Enables or disables live cursor position sampling for Follow Cursor
+    // (Lens) mode. Uses GetCursorPos on the input thread (never WH_MOUSE_LL),
+    // skips publishing while stationary, and stops the timer when idle.
+    void set_cursor_tracking(bool enabled);
+
     // Human-readable diagnosis of the last chord that failed to register.
     std::string registration_report() const;
 
@@ -83,6 +88,8 @@ private:
     // in force afterwards. Input thread only: a hook has to be installed by the
     // thread that pumps messages.
     bool apply_low_level(bool enabled);
+    void apply_cursor_poll_requests();
+    void update_poll_timer();
     void poll_cursor();
 
     BoundedEventBus& bus_;
@@ -95,13 +102,17 @@ private:
     std::vector<HotkeyAction> registered_;
     std::string report_;
 
-    // Edge-dwell state, touched only on the input thread.
+    // Edge-dwell and follow-cursor state, touched only on the input thread.
     std::optional<RectPx> edge_zone_px_;
     Px edge_band_px_{8};
     bool edge_enabled_{false};
     bool edge_inside_{false};
     std::uint64_t edge_since_ms_{0};
     bool edge_fired_{false};
+    bool follow_enabled_{false};
+    bool have_follow_cursor_{false};
+    PointPx last_follow_cursor_{};
+    UINT poll_interval_ms_{0};
 
     // Low-level fallback bookkeeping.
     static LRESULT CALLBACK ll_keyboard_proc(int code, WPARAM wparam, LPARAM lparam);

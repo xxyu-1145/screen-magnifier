@@ -30,9 +30,10 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(SectionWindow, "放大窗口", "Output window")                                        \
     X(SectionHotkeys, "快捷键", "Hotkeys")                                               \
     X(SectionHotkeysView, "快捷键 · 显示与倍率", "Hotkeys · display and zoom")            \
-    X(SectionHotkeysWindow, "快捷键 · 窗口与程序", "Hotkeys · window and app")            \
+    X(SectionHotkeysWindow, "快捷键 · 窗口与选区", "Hotkeys · window and regions")         \
     X(SectionInteraction, "交互", "Interaction")                                         \
     X(SectionRendering, "渲染", "Rendering")                                             \
+    X(SectionStartup, "启动", "Startup")                                                 \
     X(SectionActions, "操作", "Actions")                                                 \
     X(SectionStatus, "状态", "Status")                                                   \
     /* --- shapes --- */                                                                 \
@@ -67,6 +68,12 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(HkResetSelection, "重置选区", "Reset selection")                               \
     X(HkCenterOutput, "放大窗口回到屏幕中央", "Centre the window")                     \
     X(HkQuit, "退出程序", "Quit")                                                        \
+    X(HkPickRegion, "框选放大区域", "Pick region")                                       \
+    X(HkRecallSlot1, "切换选区 1", "Region slot 1")                                      \
+    X(HkRecallSlot2, "切换选区 2", "Region slot 2")                                      \
+    X(HkRecallSlot3, "切换选区 3", "Region slot 3")                                      \
+    X(HkRecallSlot4, "切换选区 4", "Region slot 4")                                      \
+    X(HkToggleFollowCursor, "切换跟随鼠标", "Follow cursor")                             \
     X(PressAKey, "请按新的组合键…", "Press a key…")                                      \
     X(Ok, "确定", "OK")                                                                  \
     X(Cancel, "取消", "Cancel")                                                          \
@@ -78,8 +85,13 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     /* --- interaction --- */                                                            \
     X(PassThroughNow, "立即鼠标穿透", "Pass-through now")                                \
     X(StrictCompat, "严格兼容模式", "Strict compatibility mode")                         \
+    X(FollowCursor, "跟随鼠标模式", "Follow cursor")                                     \
     X(EdgeDwell, "边缘唤回", "Edge dwell")                                               \
     X(EdgeDwellUnit, "毫秒后窗口恢复可操作", "ms until operable again")   \
+    /* --- startup --- */                                                                \
+    X(LaunchAtStartup, "开机自启", "Launch at startup")                                  \
+    X(StartMinimized, "启动时最小化到托盘", "Start minimized to tray")                   \
+    X(StartupRegFailed, "无法更新开机自启设置", "could not update startup setting")      \
     /* --- rendering --- */                                                              \
     X(Filter, "缩放算法", "Filter")                                                      \
     X(FilterAuto, "自动", "Auto")                                                        \
@@ -88,6 +100,8 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(FilterBicubic, "双三次", "Bicubic")                                                \
     X(ExcludeCapture, "捕获时排除自身", "Exclude from capture")                          \
     X(ShowBorder, "显示边框", "Show border")                                             \
+    X(ShowCursor, "显示鼠标指针", "Show cursor")                                         \
+    X(ScaleCursor, "指针随倍率放大", "Scale cursor")                                     \
     /* --- actions --- */                                                                \
     X(PickRegion, "框选区域…", "Pick region...")                                          \
     X(StartMagnifier, "开启放大", "Start magnifier")                                     \
@@ -98,6 +112,7 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(Quit, "退出", "Quit")                                                              \
     /* --- status --- */                                                                 \
     X(StatusSelection, "选区", "Selection")                                              \
+    X(StatusFollowCursor, "跟随鼠标", "Follow")                                          \
     X(StatusOutput, "输出", "Output")                                                    \
     X(StatusCapture, "捕获", "Capture")                                                  \
     X(StatusRenderer, "渲染器", "Renderer")                                              \
@@ -137,6 +152,7 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(TrayShowHide, "显示 / 隐藏放大镜", "Show or hide magnifier")                       \
     X(TrayPickRegion, "框选区域…", "Pick region...")                                     \
     X(TrayClickThrough, "切换鼠标穿透", "Toggle click-through")                          \
+    X(TrayFollowCursor, "跟随鼠标模式", "Follow cursor")                                 \
     X(TrayCycleShape, "切换选区形状", "Cycle shape")                                     \
     X(TraySettings, "设置…", "Settings...")                                              \
     X(TrayReloadConfig, "重新载入配置", "Reload config")                                 \
