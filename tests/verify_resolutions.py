@@ -395,9 +395,10 @@ def pixel_check(pid: int, factor: int) -> tuple[bool, str]:
     ww, wh = wx1 - wx0, wy1 - wy0
 
     shot = ImageGrab.grab(all_screens=True).convert("RGB")
-    source = shot.crop((SRC_X, SRC_Y, SRC_X + SRC_W, SRC_Y + SRC_H))
+    vx, vy = u.GetSystemMetrics(SM_XVIRTUALSCREEN), u.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    source = shot.crop((SRC_X - vx, SRC_Y - vy, SRC_X + SRC_W - vx, SRC_Y + SRC_H - vy))
     expected = source.resize((SRC_W * factor, SRC_H * factor), Image.NEAREST)
-    actual = shot.crop((wx0, wy0, wx1, wy1))
+    actual = shot.crop((wx0 - vx, wy0 - vy, wx1 - vx, wy1 - vy))
 
     # The window should be exactly the region scaled, so the whole crop
     # compares at offset zero -- pixel-exact for an integer factor with the

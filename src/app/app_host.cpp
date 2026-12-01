@@ -65,30 +65,31 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
     note_.clear();
     summary_.clear();
 
-    // Decide the backend family once, with a short-lived probe session. The
-    // probe is the only way to learn that DuplicationOutput will be refused --
-    // exclusive fullscreen, protected video and some anti-cheat configurations
-    // all fail at start() rather than at construction -- and it releases its
-    // resources again immediately, so idling before the first toggle costs no
-    // GPU memory.
-    bool dxgi_ok = true;
-    if (!monitors.empty()) {
+    // Probe each monitor independently with a short-lived session rather than
+    // assuming every display shares monitors[0]'s fate. On a multi-monitor or
+    // hybrid-GPU setup one output can refuse Desktop Duplication while another
+    // succeeds, so only the refused output falls back to GDI. Each probe stops
+    // immediately so idling before the first toggle costs no GPU memory.
+    std::size_t dxgi_count = 0;
+    std::size_t gdi_count = 0;
+    for (const auto& monitor : monitors) {
+        bool monitor_dxgi_ok = true;
         auto probe = make_dxgi_backend(bus_);
         try {
-            probe->start(monitors.front().id, monitors.front().monitor_rect_px);
+            probe->start(monitor.id, monitor.monitor_rect_px);
             probe->stop();
         } catch (const std::exception& ex) {
-            dxgi_ok = false;
+            monitor_dxgi_ok = false;
             last_error_ = ex.what();
-            note_ = std::string("DXGI duplication unavailable on output ") +
-                    std::to_string(monitors.front().id) + ": " + ex.what();
+            if (!note_.empty()) note_ += "; ";
+            note_ += std::string("DXGI duplication unavailable on output ") +
+                     std::to_string(monitor.id) + ": " + ex.what();
         }
-    }
 
-    for (const auto& monitor : monitors) {
         std::unique_ptr<ICaptureBackend> backend;
-        if (dxgi_ok) {
+        if (monitor_dxgi_ok) {
             backend = make_dxgi_backend(bus_);
+            ++dxgi_count;
         } else {
             // The fallback gets the same probe treatment: an unusable fallback
             // must be reported now, not discovered at the first toggle.
@@ -98,6 +99,7 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
                 candidate->stop();
                 backend = std::move(candidate);
                 fallback_ = true;
+                ++gdi_count;
             } catch (const std::exception& ex2) {
                 last_error_ = ex2.what();
                 note_ += std::string("; GDI fallback also failed: ") + ex2.what();
@@ -113,8 +115,13 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
     started_ = false;
 
     if (!backends_.empty()) {
-        summary_ = backends_.front()->backend_name();
-        if (backends_.size() > 1) summary_ += " x" + std::to_string(backends_.size());
+        if (dxgi_count > 0 && gdi_count > 0) {
+            summary_ = "DXGI + GDI fallback (" + std::to_string(dxgi_count) + "+" +
+                       std::to_string(gdi_count) + ")";
+        } else {
+            summary_ = backends_.front()->backend_name();
+            if (backends_.size() > 1) summary_ += " x" + std::to_string(backends_.size());
+        }
     } else {
         summary_ = "none";
     }
@@ -279,13 +286,30 @@ bool AppHost::initialize() {
         }
         config_.selection_slot = 0;
         // The shipped 1280x960 output window is more than a small laptop can
-        // show at once; scale a first-run default down to the desktop (see the
-        // core helper). A config that exists is never touched, and validate()
-        // still clamps the result into the desktop.
+        // show at once; scale a first-run default down to the primary monitor
+        // rather than the whole multi-monitor bounding box (see the core
+        // helper). A config that exists is never touched, and validate() still
+        // clamps the result into the desktop.
+        const MonitorInfoPx* primary = topo_.primary();
+        const RectPx ref_monitor = primary ? primary->monitor_rect_px : topo_.virtual_desktop_px;
         config_.output_size_px =
-            first_run_output_size(config_.output_size_px,
-                                  SizePx{width_of(topo_.virtual_desktop_px),
-                                         height_of(topo_.virtual_desktop_px)});
+            first_run_output_size(config_.output_size_px, size_of(ref_monitor));
+    } else {
+        // On a non-rectangular multi-monitor desktop a stored rectangle can
+        // land inside virtual_desktop_px while sitting wholly in a dead zone
+        // (for instance after rearranging screens); slide it back onto the
+        // nearest real monitor before the controllers adopt it.
+        config_.selection_bounds_px = snap_selection_to_monitors(config_.selection_bounds_px);
+        config_.selection_corner_radius_px =
+            clamp_corner_radius(config_.selection_corner_radius_px, config_.selection_bounds_px);
+        for (SelectionConfig& slot : config_.selection_slots) {
+            slot.bounds_px = snap_selection_to_monitors(slot.bounds_px);
+            slot.corner_radius_px = clamp_corner_radius(slot.corner_radius_px, slot.bounds_px);
+        }
+        if (!config_.output_position_auto) {
+            config_.output_position_px = snap_output_position_to_monitors(
+                config_.output_position_px, config_.output_size_px);
+        }
     }
 
     selection_ = std::make_unique<SelectionController>(bus_, topo_.virtual_desktop_px);
@@ -327,7 +351,19 @@ bool AppHost::initialize() {
         apply_geometry_to_window();
         publish_snapshot();
     };
-    overlay_cbs.on_drag_end = [this] { save_config(); };
+    overlay_cbs.on_drag_end = [this] {
+        if (magnifier_) {
+            const PointPx cur = magnifier_->output_position();
+            const PointPx snapped =
+                snap_output_position_to_monitors(cur, magnifier_->current().output_size_px);
+            if (snapped != cur) {
+                magnifier_->set_output_position(snapped);
+                apply_geometry_to_window();
+                publish_snapshot();
+            }
+        }
+        save_config();
+    };
 
     overlay_cbs.on_resize_begin = [this, drag](ResizeHandle, PointPx) {
         drag->origin_size = magnifier_->current().output_size_px;
@@ -400,6 +436,7 @@ bool AppHost::initialize() {
     picker_cbs.on_shape_changed = [this](SelectionShape shape) { config_.selection_shape = shape; };
     picker_cbs.on_cancelled = [] {};
     picker_.create(instance_, topo_.virtual_desktop_px, std::move(picker_cbs));
+    picker_.set_topology(topo_);
 
     // --- state machine ---
     fsm_ = std::make_unique<InteractionStateMachine>(bus_, overlay_, *captures_);
@@ -964,23 +1001,35 @@ void AppHost::set_output_size(SizePx size) {
 
 void AppHost::commit_selection(const SelectionConfig& sel) {
     if (!selection_ || !magnifier_) return;
+    SelectionConfig adjusted = sel;
+    adjusted.bounds_px = snap_selection_to_monitors(adjusted.bounds_px);
+    adjusted.corner_radius_px =
+        clamp_corner_radius(adjusted.corner_radius_px, adjusted.bounds_px);
     try {
-        selection_->set(sel);
+        selection_->set(adjusted);
     } catch (const std::invalid_argument&) {
         return;
     }
-    config_.selection_bounds_px = sel.bounds_px;
-    config_.selection_shape = sel.shape;
-    config_.selection_corner_radius_px = sel.corner_radius_px;
+    const SelectionConfig committed = selection_->current();
+    config_.selection_bounds_px = committed.bounds_px;
+    config_.selection_shape = committed.shape;
+    config_.selection_corner_radius_px = committed.corner_radius_px;
 
     // The shipped relationship is "window size follows source size", so a new
     // region re-fits the window.
-    magnifier_->fit_output_to_selection(sel);
+    magnifier_->fit_output_to_selection(committed);
     config_.output_size_px = magnifier_->current().output_size_px;
     if (config_.output_position_auto) {
         const MonitorInfoPx* mon = topo_.primary();
-        if (!mon) mon = topo_.monitor_at(PointPx{sel.bounds_px.left, sel.bounds_px.top});
+        if (!mon) mon = topo_.monitor_at(PointPx{committed.bounds_px.left,
+                                                 committed.bounds_px.top});
         if (mon) magnifier_->center_on(mon->work_rect_px);
+    } else {
+        const PointPx snapped = snap_output_position_to_monitors(
+            magnifier_->output_position(), magnifier_->current().output_size_px);
+        if (snapped != magnifier_->output_position()) {
+            magnifier_->set_output_position(snapped);
+        }
     }
     apply_geometry_to_window();
     publish_snapshot();
@@ -996,6 +1045,38 @@ RectPx AppHost::centre_on_primary(Px width, Px height) const {
     const Px left = work.left + (width_of(work) - w) / 2;
     const Px top = work.top + (height_of(work) - h) / 2;
     return RectPx{left, top, left + w, top + h};
+}
+
+std::vector<RectPx> AppHost::monitor_rects() const {
+    std::vector<RectPx> out;
+    out.reserve(topo_.monitors.size());
+    for (const MonitorInfoPx& mon : topo_.monitors) {
+        out.push_back(mon.monitor_rect_px);
+    }
+    return out;
+}
+
+std::vector<RectPx> AppHost::work_rects() const {
+    std::vector<RectPx> out;
+    out.reserve(topo_.monitors.size());
+    for (const MonitorInfoPx& mon : topo_.monitors) {
+        out.push_back(is_empty(mon.work_rect_px) ? mon.monitor_rect_px : mon.work_rect_px);
+    }
+    return out;
+}
+
+RectPx AppHost::snap_selection_to_monitors(RectPx rect) const {
+    const std::vector<RectPx> mons = monitor_rects();
+    if (mons.empty()) return rect;
+    return ensure_rect_on_monitors(rect, mons, 1);
+}
+
+PointPx AppHost::snap_output_position_to_monitors(PointPx top_left, SizePx size) const {
+    const std::vector<RectPx> works = work_rects();
+    if (works.empty() || size.width <= 0 || size.height <= 0) return top_left;
+    const RectPx rect{top_left.x, top_left.y, top_left.x + size.width, top_left.y + size.height};
+    const RectPx snapped = ensure_rect_on_monitors(rect, works, 64);
+    return PointPx{snapped.left, snapped.top};
 }
 
 void AppHost::restore_defaults() {
@@ -1107,11 +1188,14 @@ void AppHost::save_selection_slot() {
 
 void AppHost::reset_selection() {
     if (!selection_ || !magnifier_) return;
-    const RectPx desktop = topo_.virtual_desktop_px;
-    const Px w = std::max<Px>(kMinOutputEdgePx, width_of(desktop) / 5);
-    const Px h = std::max<Px>(kMinOutputEdgePx, height_of(desktop) / 5);
-    RectPx rect{desktop.left + (width_of(desktop) - w) / 2,
-                desktop.top + (height_of(desktop) - h) / 2, 0, 0};
+    const MonitorInfoPx* primary = topo_.primary();
+    const RectPx area = (primary && !is_empty(primary->work_rect_px))
+                            ? primary->work_rect_px
+                            : topo_.virtual_desktop_px;
+    const Px w = std::min(width_of(area), std::max<Px>(kMinOutputEdgePx, width_of(area) / 5));
+    const Px h = std::min(height_of(area), std::max<Px>(kMinOutputEdgePx, height_of(area) / 5));
+    RectPx rect{area.left + (width_of(area) - w) / 2,
+                area.top + (height_of(area) - h) / 2, 0, 0};
     rect.right = rect.left + w;
     rect.bottom = rect.top + h;
     commit_selection(SelectionConfig{
@@ -1136,7 +1220,7 @@ void AppHost::centre_output_window() {
 
 void AppHost::open_picker() {
     if (picker_.active() || !selection_) return;
-    picker_.set_virtual_desktop(topo_.virtual_desktop_px);
+    picker_.set_topology(topo_);
     picker_.open(selection_->current());
 }
 
@@ -1158,15 +1242,30 @@ void AppHost::on_topology_changed() {
     }
     if (is_empty(topo_.virtual_desktop_px)) return;
 
-    if (selection_) selection_->set_virtual_bounds(topo_.virtual_desktop_px);
+    if (selection_) {
+        selection_->set_virtual_bounds(topo_.virtual_desktop_px);
+        SelectionConfig cur = selection_->current();
+        const RectPx snapped = snap_selection_to_monitors(cur.bounds_px);
+        if (snapped != cur.bounds_px) {
+            cur.bounds_px = snapped;
+            cur.corner_radius_px = clamp_corner_radius(cur.corner_radius_px, snapped);
+            selection_->set(cur);
+        }
+    }
     if (magnifier_) {
         magnifier_->set_virtual_bounds(topo_.virtual_desktop_px);
         // A smaller desktop cannot hold a window sized for the old one; scale
         // it down, both axes by the same factor so the aperture keeps its
         // shape, rather than leaving a rect larger than the screen.
         magnifier_->shrink_into_virtual_bounds();
+        const PointPx cur = magnifier_->output_position();
+        const PointPx snapped =
+            snap_output_position_to_monitors(cur, magnifier_->current().output_size_px);
+        if (snapped != cur) {
+            magnifier_->set_output_position(snapped);
+        }
     }
-    picker_.set_virtual_desktop(topo_.virtual_desktop_px);
+    picker_.set_topology(topo_);
 
     // The render service holds raw backend pointers, so it is stopped and
     // joined *before* the capture group it reads from is destroyed and

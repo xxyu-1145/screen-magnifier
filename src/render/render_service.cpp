@@ -387,8 +387,68 @@ struct RenderService::Impl {
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         // BGRA support is mandatory for DirectComposition.
         const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        HRESULT hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels,
-                                         2, D3D11_SDK_VERSION, &device, nullptr, &context);
+        HRESULT hr = E_FAIL;
+
+        // Prefer the hardware adapter that owns the primary desktop output (or
+        // the first attached output) so DirectComposition and Desktop
+        // Duplication share the same GPU on hybrid-graphics laptops without
+        // needing a cross-adapter copy.
+        IDXGIFactory1* factory = nullptr;
+        if (SUCCEEDED(::CreateDXGIFactory1(__uuidof(IDXGIFactory1),
+                                           reinterpret_cast<void**>(&factory))) &&
+            factory != nullptr) {
+            IDXGIAdapter1* preferred = nullptr;
+            IDXGIAdapter1* first_attached = nullptr;
+            IDXGIAdapter1* adapter = nullptr;
+            for (UINT a = 0; factory->EnumAdapters1(a, &adapter) == S_OK; ++a) {
+                DXGI_ADAPTER_DESC1 adesc{};
+                const bool is_software =
+                    SUCCEEDED(adapter->GetDesc1(&adesc)) &&
+                    (adesc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                if (is_software) {
+                    adapter->Release();
+                    continue;
+                }
+                bool owns_primary = false;
+                bool has_attached = false;
+                IDXGIOutput* output = nullptr;
+                for (UINT o = 0; adapter->EnumOutputs(o, &output) == S_OK; ++o) {
+                    DXGI_OUTPUT_DESC odesc{};
+                    if (SUCCEEDED(output->GetDesc(&odesc)) && odesc.AttachedToDesktop) {
+                        has_attached = true;
+                        const RECT& r = odesc.DesktopCoordinates;
+                        if (r.left <= 0 && r.right > 0 && r.top <= 0 && r.bottom > 0) {
+                            owns_primary = true;
+                        }
+                    }
+                    output->Release();
+                    if (owns_primary) break;
+                }
+                if (owns_primary && !preferred) {
+                    preferred = adapter;
+                    preferred->AddRef();
+                }
+                if (has_attached && !first_attached) {
+                    first_attached = adapter;
+                    first_attached->AddRef();
+                }
+                adapter->Release();
+                if (preferred) break;
+            }
+            IDXGIAdapter1* chosen = preferred ? preferred : first_attached;
+            if (chosen) {
+                hr = ::D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, levels, 2,
+                                         D3D11_SDK_VERSION, &device, nullptr, &context);
+            }
+            if (preferred) preferred->Release();
+            if (first_attached) first_attached->Release();
+            factory->Release();
+        }
+
+        if (FAILED(hr)) {
+            hr = ::D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2,
+                                     D3D11_SDK_VERSION, &device, nullptr, &context);
+        }
         if (FAILED(hr)) {
             // A machine with no usable GPU still gets a working magnifier, just
             // a slower one; the status bar reports the adapter either way.

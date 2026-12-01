@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "core/types.h"
+#include "platform/topology.h"
 
 namespace mag {
 
@@ -48,6 +49,11 @@ public:
     // Re-applies the virtual desktop extent after a topology change.
     void set_virtual_desktop(RectPx rect_px);
 
+    // Supplies the full monitor topology (monitor rects, work areas, per-monitor
+    // DPI) so the hint bar, readout and loupe stay inside a real monitor rather
+    // than falling into a dead zone of a non-rectangular multi-monitor desktop.
+    void set_topology(const TopologySnapshot& topology);
+
     // The live geometry of the in-progress selection.
     const SelectionConfig& draft() const noexcept { return draft_; }
 
@@ -74,9 +80,12 @@ private:
     HINSTANCE instance_{nullptr};
     Callbacks callbacks_{};
     RectPx virtual_desktop_px_{};
+    TopologySnapshot topology_{};
     SelectionConfig draft_{};
     SelectionConfig start_{};
     PointPx anchor_px_{};
+    PointPx last_pointer_px_{};
+    bool has_pointer_{false};
     bool dragging_{false};
     bool active_{false};
     bool has_selection_{false};

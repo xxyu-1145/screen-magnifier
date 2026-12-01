@@ -1,18 +1,16 @@
 # Status
 
-_Last updated: 2026-11-01, on releasing 1.0.4._
+_Last updated: 2026-12-01 (multi-monitor P0 fixes on top of 1.0.4; `dist/` still holds released 1.0.4)._
 
 ## Where the project stands
 
-The application is **built, packaged and verified**. `./build.sh package` produces
-`dist/ScreenMagnifier.exe` (1.3 MB, icon and manifest embedded, no runtime DLLs) and
-`dist/ScreenMagnifier-1.0.4.zip` (0.5 MB, the executable plus a Chinese readme) — the second is what
-gets sent to someone.
+The application is **built and verified for the multi-monitor P0 geometry/picker/capture fixes** (release binary `build/magnifier.exe`; `dist/ScreenMagnifier-1.0.4.zip` stays at the released 1.0.4 archive until the next release cut).
 
 ```
 package:    ./build.sh package      -> dist/ScreenMagnifier.exe + .zip
 build:      ./build.sh release
 tests:      ./build.sh test
+            python tests/verify_multimonitor.py
             python tests/verify_package.py
             python tests/verify_features.py
             python tests/verify_picker.py
@@ -28,17 +26,39 @@ tests:      ./build.sh test
 
 | Suite | Result |
 |---|---|
-| `build.sh test` | **3503 / 3503** core checks pass (16 the display adaptation, 11 the hostile-config bounds) |
-| `verify_resolutions.py` | **39 / 39**: real mode ladder 2560×1440 → 1920×1080 → 1366×768 with per-rung startup/centring/pixel/settings checks; **three rounds of live mode changes with the magnifier running**, all survived; the window shrinks into a desktop that shrank under it; the forged-`WM_DPICHANGED` refusal is documented and the twin `WM_DISPLAYCHANGE` path is proven end to end |
-| `verify_rotation.py` | **PASS at orientations 90 and 270**, pixel-exact at 2× (mean abs diff 0.00); `--sweep` drove the 90 change live and restored the panel afterwards. 180 is refused by this panel's driver and stays unverified |
-| `verify_features.py` | **PASS, sixteen sections** — now including **[15] a corrupt config says so and heals** and **[16] a short settings window scrolls to its buttons**; [11] also proves an oversized typed size clamps into the desktop; [9]'s resize check is resolution-portable (grows taller on a narrow desktop); the suite's first portrait run (1600×2560 @ 270°) was green |
-| `verify_picker.py` | move-by-drag, on-screen confirm button, double-click confirm, Enter confirm — the harness now measures the hint bar at the picker's DPI (it draws DPI-scaled since this revision) |
-| `verify_runtime.py` | **22 / 22** acceptance checks pass, as before |
-| `verify_visual.py` | all four shapes correct; rectangle pixel-exact at 4× (mean abs diff **0.00**); resizing the window keeps the configured factor; every shape survives the window being shrunk to 406×305 — judged on the shape's **interior** since 2026-10-26 (the masked rim shows whatever the desktop has behind the window, which is not the app's business) |
-| `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off |
-| `verify_stress.py` | 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged |
-| `verify_package.py` | **PASS** on the repackaged 1.0.4 archive: 13 real imports all ship with Windows, it launches from a Chinese path with a space, renders, and exits 0 |
-| `tools/check_resources.py` | 7 icons, group icon 1, manifest 1; the shell reports the icon |
+| `build.sh test` | **3522 / 3522** core checks pass (+19 asymmetric multi-monitor dead-zone snap checks) |
+| `verify_multimonitor.py` | **PASS (4/4, 0 skipped)** on real asymmetric dual monitors (`--require-pixels`): [1] secondary-monitor picker hint bar & confirm click PASS; [2] first-run size, ResetSelection on primary work area, and dead-zone auto-snap PASS; [3] secondary `DISPLAY2` (`rot=270`, negative coords) pixel-exact 2× (`mean_abs_diff=0.00`); [4] cross-monitor seam stitching (`DISPLAY2 rot=270 \| DISPLAY1 rot=0` across `x=0`) pixel-exact 2× (`left_diff=0.00, right_diff=0.00, full_diff=0.00`) |
+| `verify_picker.py` | **PASS (3/3)** on real asymmetric dual monitors (`2560×1440 rot=0` + `1600×2560 rot=270 @ (-1600,-484)`), updated for per-monitor work-area hint bar & negative virtual origin |
+| `verify_resolutions.py` | **39 / 39** (1.0.4 baseline; negative virtual-origin crop offset fixed in harness) |
+| `verify_rotation.py` | **PASS at orientations 90 and 270**, pixel-exact at 2× (mean abs diff 0.00); 180 refused by driver |
+| `verify_features.py` | **PASS, sixteen sections** on real asymmetric dual monitors (2026-12-01) |
+| `verify_runtime.py` | **22 / 22** acceptance checks (1.0.4 baseline) |
+| `verify_visual.py` | **PASS (5/5)** on real asymmetric dual monitors (2026-12-01): all four shapes + `Resize keeps the zoom` (`3.35` vs `39.21`), with `DXGI Desktop Duplication x2` |
+| `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off (1.0.4 baseline) |
+| `verify_stress.py` | 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged (1.0.4 baseline) |
+| `verify_package.py` | **PASS** on the repackaged 1.0.4 archive (negative virtual-origin crop offset fixed in harness) |
+| `tools/check_resources.py` | **PASS** on freshly built `build/magnifier.exe`: 7 icons, group icon 1, manifest 1; shell reports the icon |
+
+## The multi-monitor P0 revision (2026-12-01)
+
+Exercised against a live asymmetric dual-monitor setup (`DISPLAY1` 2560×1440 @ 180 Hz, rot=0, 125 % DPI at `(0,0)`; `DISPLAY2` 1600×2560 @ 165 Hz, rot=270, 150 % DPI at `(-1600,-484)`; virtual desktop `4160×2560` with dead zones above and below the primary monitor).
+
+* **P0-1 (`SelectionOverlay`)**:
+  * `set_topology()` passes the full monitor list so `draw_hint_bar()` centres on the active pointer monitor's `work_rect_px` at that monitor's DPI rather than the bottom of `virtual_desktop_px` (which landed in the dead zone at `y≈1992`).
+  * `draw_readout()` and `update_loupe()` clamp inside the selection/cursor monitor rect instead of `virtual_desktop_px`.
+  * Fixed a negative-origin hit-test defect in `WM_LBUTTONDOWN`: it had been passing virtual-desktop coordinates (offset by `-1600, -484`) to `over_hint_button()`, which expects client coordinates — breaking mouse Confirm/Cancel whenever any monitor sits left of or above primary.
+* **P0-2 (`AppHost` & `core/types.h`)**:
+  * `first_run_output_size()` now scales against the primary monitor's `monitor_rect_px` rather than the multi-monitor bounding box.
+  * `reset_selection()` now centres a 1/5 region on the primary monitor's `work_rect_px`.
+  * Added pure core helper `ensure_rect_on_monitors()` (19 new unit checks in `tests/test_core.cpp`) that preserves legitimate cross-monitor selections/windows while sliding dead-zone-stranded rectangles onto the nearest physical monitor on config load, selection commit, window drag end, and topology changes.
+* **P0-3 (`capture_factory.cpp`, `dxgi_capture.cpp`, `render_service.cpp`, `app_host.cpp`)**:
+  * `probe_desktop_duplication()` now creates a probe `ID3D11Device` per adapter that owns outputs instead of probing all adapters with Adapter 0's device.
+  * `RenderService::create_device()` prefers the hardware adapter owning the primary (or first attached) output so capture and DirectComposition share the same GPU on hybrid-graphics laptops.
+  * `DxgiCaptureBackend` now tracks the capture adapter LUID, fixes `Resources::adopt()` to copy `rotation`, keeps the zero-copy `OpenSharedResource1` path on same-adapter setups, and transparently enables a capture-thread staging-readback → render-device upload bridge when capture and render sit on different adapters (or when `OpenSharedResource1` is refused).
+  * `CaptureGroup::build()` now probes each monitor independently so one refused output falls back to GDI without forcing every other output to GDI.
+* **Hardware coverage note**:
+  * All four sections of `tests/verify_multimonitor.py --require-pixels`, `tests/verify_visual.py` (5/5), `tests/verify_features.py` (16/16), and `tests/verify_picker.py` (3/3) passed on the live asymmetric dual-monitor desktop (`DXGI Desktop Duplication x2`, `0.00` mean abs diff on both secondary 270° and cross-monitor seam stitching).
+  * Physical heterogeneous dual-GPU hardware was not present on this machine (both displays attach to `Adapter[0]` RTX 4060), so the cross-adapter staging bridge in `dxgi_capture.cpp` is verified by code review rather than physical dual-GPU measurement.
 
 ## The resolution-adaptation revision (2026-10-25)
 
@@ -793,7 +813,7 @@ times a second for nothing.
 
 ## Known remaining gaps
 
-1. Cross-monitor selection is implemented but has never run against real multi-monitor hardware.
+1. Physical heterogeneous multi-GPU (outputs split across two distinct hardware adapters, e.g. iGPU + dGPU) is implemented via per-adapter probing, primary-output render adapter selection, and a cross-adapter staging bridge, but remains unverified on physical dual-GPU display wiring (single-adapter dual-monitor with mixed DPI, negative coordinates, and mixed 0°/270° rotation is now pixel-exact verified as of 2026-12-01).
 2. The executable is unsigned. The design document calls for Authenticode signing; no certificate
    was available, and the embedder recomputes no checksum, so signing would have to happen after
    packaging.

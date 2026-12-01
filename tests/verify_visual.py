@@ -260,6 +260,13 @@ def mean_abs_diff(a: Image.Image, b: Image.Image) -> float:
     return total / max(n, 1)
 
 
+def crop_virtual(shot: Image.Image, box: tuple[int, int, int, int]) -> Image.Image:
+    """Crop a virtual-desktop rectangle out of an `ImageGrab.grab(all_screens=True)` image."""
+    vx = u.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
+    vy = u.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
+    return shot.crop((box[0] - vx, box[1] - vy, box[2] - vx, box[3] - vy))
+
+
 def shape_at(shot: Image.Image, rect: tuple[int, int, int, int], factor: float):
     """The window's content, how far its corners are from showing any, and how
     well the interior matches.
@@ -279,9 +286,9 @@ def shape_at(shot: Image.Image, rect: tuple[int, int, int, int], factor: float):
     vis_w, vis_h = ww / factor, wh / factor
     vx = int(round(SRC_X + SRC_W / 2.0 - vis_w / 2.0))
     vy = int(round(SRC_Y + SRC_H / 2.0 - vis_h / 2.0))
-    expected = shot.crop((vx, vy, vx + int(vis_w), vy + int(vis_h))) \
+    expected = crop_virtual(shot, (vx, vy, vx + int(vis_w), vy + int(vis_h))) \
                    .resize((ww, wh), Image.NEAREST)
-    actual = shot.crop((wx0, wy0, wx1, wy1))
+    actual = crop_virtual(shot, (wx0, wy0, wx1, wy1))
     corners = 0
     for fx, fy in ((0.03, 0.03), (0.97, 0.03), (0.03, 0.97), (0.97, 0.97)):
         e = expected.getpixel((int(ww * fx), int(wh * fy)))
@@ -315,10 +322,10 @@ def run_case(shape: str) -> bool:
         print("app status:", status_of(app.pid))
 
         shot = ImageGrab.grab(all_screens=True).convert("RGB")
-        source = shot.crop((SRC_X, SRC_Y, SRC_X + SRC_W, SRC_Y + SRC_H))
+        source = crop_virtual(shot, (SRC_X, SRC_Y, SRC_X + SRC_W, SRC_Y + SRC_H))
         # Saved so a mismatch can be looked at rather than guessed about.
         source.save(OUT / f"source_{shape}.png")
-        window = shot.crop((wx0, wy0, wx1, wy1))
+        window = crop_virtual(shot, (wx0, wy0, wx1, wy1))
 
         scale = min(ww / SRC_W, wh / SRC_H)
         expected = source.resize((int(SRC_W * scale), int(SRC_H * scale)), Image.NEAREST)
@@ -421,13 +428,13 @@ def content_diff(shot: Image.Image, rect: tuple[int, int, int, int], factor: flo
     ww, wh = wx1 - wx0, wy1 - wy0
     vis_w, vis_h = ww / factor, wh / factor
     cx, cy = SRC_X + SRC_W / 2.0, SRC_Y + SRC_H / 2.0
-    window = shot.crop((wx0, wy0, wx1, wy1))
+    window = crop_virtual(shot, (wx0, wy0, wx1, wy1))
     best = float("inf")
     for dx in (-2, -1, 0, 1, 2):
         for dy in (-2, -1, 0, 1, 2):
             vx = int(round(cx - vis_w / 2.0 + dx))
             vy = int(round(cy - vis_h / 2.0 + dy))
-            expected = shot.crop((vx, vy, vx + int(vis_w), vy + int(vis_h))) \
+            expected = crop_virtual(shot, (vx, vy, vx + int(vis_w), vy + int(vis_h))) \
                            .resize((ww, wh), Image.NEAREST)
             best = min(best, mean_abs_diff(expected, window))
     return best
@@ -465,12 +472,20 @@ def run_viewport_case() -> bool:
         u.SetForegroundWindow(settings)
         time.sleep(0.4)
 
-        # Drag the slider to the right of wherever it is now, so the window
-        # grows. It keeps its proportions, so it grows in both axes.
+        # Drag the slider to grow the window modestly while keeping both the
+        # enlarged window and its visible source completely inside the primary
+        # monitor (a fixed 0.55 fraction of SM_CXVIRTUALSCREEN overflows a
+        # single monitor on an asymmetric multi-monitor desktop and dips into
+        # dead zones where ImageGrab reads black).
         cr = wt.RECT()
         u.GetClientRect(slider, ctypes.byref(cr))
         thumb = int(cr.bottom * 0.32)
-        x = thumb + int(0.55 * (cr.right - 2 * thumb))
+        virtual_w = max(u.GetSystemMetrics(78), _desktop_w)
+        max_safe_w = min(_desktop_w - 80, int((_desktop_h - 80) * SRC_W / SRC_H),
+                         int((SRC_W + 2 * min(SRC_X, SRC_Y) - 8) * FACTOR))
+        target_w = min(max_safe_w, max(was_w + 160, int(was_w * 1.15)))
+        frac = max(0.05, min(0.95, (target_w - 120) / max(1, virtual_w - 120)))
+        x = thumb + int(frac * (cr.right - 2 * thumb))
         lp = ((cr.bottom // 2) << 16) | (x & 0xFFFF)
         u.SendMessageW(slider, 0x0201, 0x0001, lp)
         u.SendMessageW(slider, 0x0202, 0, lp)

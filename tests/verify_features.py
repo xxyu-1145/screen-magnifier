@@ -366,7 +366,8 @@ def main() -> int:
 
                 def crop():
                     shot = ImageGrab.grab(all_screens=True).convert("RGB")
-                    return shot.crop((wx0, wy0, wx1, wy1))
+                    vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
+                    return shot.crop((wx0 - vx, wy0 - vy, wx1 - vx, wy1 - vy))
 
                 def black_share(img):
                     px, step, n, dark = img.load(), None, 0, 0

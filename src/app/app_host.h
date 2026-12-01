@@ -148,6 +148,14 @@ private:
     void restore_defaults();
     // Centres a region of the given size on the primary monitor.
     RectPx centre_on_primary(Px width, Px height) const;
+    // Physical monitor and work rects from the current topology snapshot.
+    std::vector<RectPx> monitor_rects() const;
+    std::vector<RectPx> work_rects() const;
+    // Keeps a selection or output window from being stranded in a dead zone of
+    // a non-rectangular multi-monitor virtual desktop while preserving normal
+    // cross-monitor placement.
+    RectPx snap_selection_to_monitors(RectPx rect) const;
+    PointPx snap_output_position_to_monitors(PointPx top_left, SizePx size) const;
     // The dwell band as the current monitor sees it: the stored value is a
     // 100 % feel constant, scaled here before it reaches the input thread.
     int scaled_dwell_band() const;

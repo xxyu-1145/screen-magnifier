@@ -17,6 +17,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <memory>
@@ -25,6 +26,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace mag {
 namespace {
@@ -71,6 +73,30 @@ std::string hresult_text(HRESULT hr) {
     return std::string(buf);
 }
 
+bool same_luid(const LUID& a, const LUID& b) noexcept {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+bool device_adapter_luid(ID3D11Device* dev, LUID& out) noexcept {
+    if (!dev) return false;
+    IDXGIDevice* dxgi_dev = nullptr;
+    if (FAILED(dev->QueryInterface(__uuidof(IDXGIDevice),
+                                   reinterpret_cast<void**>(&dxgi_dev))) ||
+        dxgi_dev == nullptr) {
+        return false;
+    }
+    IDXGIAdapter* adapter = nullptr;
+    const HRESULT ahr = dxgi_dev->GetAdapter(&adapter);
+    dxgi_dev->Release();
+    if (FAILED(ahr) || adapter == nullptr) return false;
+    DXGI_ADAPTER_DESC desc{};
+    const HRESULT dhr = adapter->GetDesc(&desc);
+    adapter->Release();
+    if (FAILED(dhr)) return false;
+    out = desc.AdapterLuid;
+    return true;
+}
+
 template <typename T>
 void publish(BoundedEventBus& bus, T payload) noexcept {
     try {
@@ -108,6 +134,7 @@ struct Resources {
     std::array<RingSlot, kRingSize> ring{};
     RectPx output_rect_px{};
     int rotation{0};
+    LUID adapter_luid{};
 
     Resources() = default;
     Resources(const Resources&) = delete;
@@ -163,10 +190,14 @@ private:
         duplication = other.duplication;
         ring = other.ring;
         output_rect_px = other.output_rect_px;
+        rotation = other.rotation;
+        adapter_luid = other.adapter_luid;
         other.device = nullptr;
         other.context = nullptr;
         other.duplication = nullptr;
         other.output_rect_px = RectPx{};
+        other.rotation = 0;
+        other.adapter_luid = LUID{};
         for (RingSlot& slot : other.ring) {
             slot.texture = nullptr;
             slot.keyed_mutex = nullptr;
@@ -246,6 +277,10 @@ Resources build_resources(std::uint32_t output_id, RectPx fallback_rect_px) {
     // The device must sit on the adapter that owns the output, or
     // DuplicateOutput refuses it, so the adapter is passed explicitly and the
     // driver type becomes UNKNOWN as D3D11 requires in that form.
+    DXGI_ADAPTER_DESC1 adapter_desc{};
+    if (SUCCEEDED(adapter->GetDesc1(&adapter_desc))) {
+        res.adapter_luid = adapter_desc.AdapterLuid;
+    }
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
                                         D3D_FEATURE_LEVEL_10_1};
     const HRESULT dhr =
@@ -376,9 +411,19 @@ public:
 
     // The backend drives the ring through these; exposing them keeps the
     // locking discipline in one place instead of friending the backend.
+    struct CpuFrameBuffer {
+        TextureToken token{kInvalidToken};
+        SizePx size_px{};
+        std::uint32_t row_pitch{0};
+        std::vector<std::uint8_t> pixels;
+    };
+
     mutable std::mutex mutex_;
     std::deque<TokenRecord> tokens_;
     std::array<RingSlot, kRingSize> ring_;
+    LUID adapter_luid_{};
+    std::atomic<bool> cpu_bridge_enabled_{false};
+    CpuFrameBuffer cpu_frame_{};
 
     void install(Resources& built) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -389,6 +434,7 @@ public:
         ring_ = built.ring;
         output_rect_px_ = built.output_rect_px;
         rotation_ = built.rotation;
+        adapter_luid_ = built.adapter_luid;
         built.device = nullptr;
         built.context = nullptr;
         built.duplication = nullptr;
@@ -399,10 +445,17 @@ public:
         }
         ++generation_;
         ring_cursor_ = 0;
+        last_published_slot_ = kRingSize;
     }
 
     void release_locked() noexcept {
         release_ring_locked();
+        if (staging_) {
+            staging_->Release();
+            staging_ = nullptr;
+        }
+        staging_size_ = SizePx{};
+        cpu_frame_ = CpuFrameBuffer{};
         if (duplication_) {
             duplication_->Release();
             duplication_ = nullptr;
@@ -416,6 +469,7 @@ public:
             device_ = nullptr;
         }
         tokens_.clear();
+        last_published_slot_ = kRingSize;
     }
 
     void release_ring_locked() noexcept {
@@ -435,6 +489,7 @@ public:
             slot.token = kInvalidToken;
         }
         ring_cursor_ = 0;
+        last_published_slot_ = kRingSize;
     }
 
     // The ring is sized from the first frame we actually receive rather than
@@ -497,6 +552,7 @@ public:
             ring_[i].token = kInvalidToken;
         }
         ring_cursor_ = 0;
+        last_published_slot_ = kRingSize;
     }
 
     void set_fault(bool value, std::string message) noexcept {
@@ -565,6 +621,32 @@ public:
         IDXGIResource* resource = nullptr;
         const HRESULT hr = duplication_->AcquireNextFrame(kFrameWaitMs, &info, &resource);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+            // If cross-adapter CPU bridging was just turned on while the
+            // desktop is static, read back the last captured ring slot once so
+            // the renderer does not wait indefinitely for a screen change.
+            if (cpu_bridge_enabled_.load(std::memory_order_acquire) &&
+                last_published_slot_ < kRingSize) {
+                bool need_backfill = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    need_backfill = cpu_frame_.pixels.empty() ||
+                                    cpu_frame_.token != latest_.texture_token;
+                }
+                if (need_backfill) {
+                    RingSlot& slot = ring_[last_published_slot_];
+                    if (slot.texture != nullptr && slot.keyed_mutex != nullptr &&
+                        slot.keyed_mutex->AcquireSync(0, 0) == S_OK) {
+                        std::vector<std::uint8_t> pixels;
+                        std::uint32_t pitch = 0;
+                        const bool ok =
+                            readback_to_cpu(slot.texture, slot.size_px, pixels, pitch);
+                        slot.keyed_mutex->ReleaseSync(0);
+                        if (ok) {
+                            publish_slot(slot, &pixels, pitch);
+                        }
+                    }
+                }
+            }
             return;
         }
         if (FAILED(hr)) {
@@ -599,6 +681,61 @@ public:
                                     removed ? kTextDeviceRemoved : kTextSessionLost});
     }
 
+    bool ensure_staging(SizePx size) noexcept {
+        if (staging_ != nullptr && staging_size_ == size) return true;
+        if (staging_) {
+            staging_->Release();
+            staging_ = nullptr;
+        }
+        staging_size_ = SizePx{};
+        if (device_ == nullptr || size.width <= 0 || size.height <= 0) return false;
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(size.width);
+        desc.Height = static_cast<UINT>(size.height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device_->CreateTexture2D(&desc, nullptr, &staging_)) || staging_ == nullptr) {
+            staging_ = nullptr;
+            return false;
+        }
+        staging_size_ = size;
+        return true;
+    }
+
+    bool readback_to_cpu(ID3D11Texture2D* source, SizePx size,
+                         std::vector<std::uint8_t>& out_pixels,
+                         std::uint32_t& out_pitch) noexcept {
+        if (source == nullptr || context_ == nullptr || !ensure_staging(size)) return false;
+        context_->CopyResource(staging_, source);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context_->Map(staging_, 0, D3D11_MAP_READ, 0, &mapped)) ||
+            mapped.pData == nullptr) {
+            return false;
+        }
+        const std::uint32_t row_bytes = static_cast<std::uint32_t>(size.width) * 4u;
+        const std::size_t total = static_cast<std::size_t>(row_bytes) *
+                                  static_cast<std::size_t>(size.height);
+        try {
+            out_pixels.resize(total);
+        } catch (...) {
+            context_->Unmap(staging_, 0);
+            return false;
+        }
+        const auto* src_bytes = static_cast<const std::uint8_t*>(mapped.pData);
+        for (Px y = 0; y < size.height; ++y) {
+            std::memcpy(out_pixels.data() + static_cast<std::size_t>(y) * row_bytes,
+                        src_bytes + static_cast<std::size_t>(y) * mapped.RowPitch, row_bytes);
+        }
+        context_->Unmap(staging_, 0);
+        out_pitch = row_bytes;
+        return true;
+    }
+
     void copy_and_publish(IDXGIResource* resource) noexcept {
         ID3D11Texture2D* source = nullptr;
         if (FAILED(resource->QueryInterface(__uuidof(ID3D11Texture2D),
@@ -627,20 +764,36 @@ public:
             }
             context_->CopyResource(slot.texture, source);
             slot.keyed_mutex->ReleaseSync(0);
-            publish_slot(slot);
+
+            std::vector<std::uint8_t> cpu_pixels;
+            std::uint32_t cpu_pitch = 0;
+            std::vector<std::uint8_t>* cpu_ptr = nullptr;
+            if (cpu_bridge_enabled_.load(std::memory_order_acquire) &&
+                readback_to_cpu(source, size, cpu_pixels, cpu_pitch)) {
+                cpu_ptr = &cpu_pixels;
+            }
+            last_published_slot_ = slot.index;
+            publish_slot(slot, cpu_ptr, cpu_pitch);
             source->Release();
             return;
         }
         source->Release();
     }
 
-    void publish_slot(RingSlot& slot) noexcept {
+    void publish_slot(RingSlot& slot, std::vector<std::uint8_t>* cpu_pixels = nullptr,
+                      std::uint32_t cpu_pitch = 0) noexcept {
         const TextureToken token = g_token_counter.fetch_add(1, std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(mutex_);
         slot.token = token;
         tokens_.push_back(TokenRecord{token, slot.index, generation_});
         while (tokens_.size() > kTokenHistory) {
             tokens_.pop_front();
+        }
+        if (cpu_pixels != nullptr && !cpu_pixels->empty()) {
+            cpu_frame_.token = token;
+            cpu_frame_.size_px = slot.size_px;
+            cpu_frame_.row_pitch = cpu_pitch;
+            cpu_frame_.pixels.swap(*cpu_pixels);
         }
 
         GpuFrame frame{};
@@ -664,7 +817,10 @@ public:
     ID3D11Device* device_{nullptr};
     ID3D11DeviceContext* context_{nullptr};
     IDXGIOutputDuplication* duplication_{nullptr};
+    ID3D11Texture2D* staging_{nullptr};
+    SizePx staging_size_{};
     std::size_t ring_cursor_{0};
+    std::size_t last_published_slot_{kRingSize};
     std::uint64_t generation_{0};
     RectPx output_rect_px_{};
     int rotation_{0};
@@ -790,27 +946,72 @@ public:
                 cache_generation_ = record.generation;
                 cache_device_ = render_device;
             }
-            auto it = cache_.find(record.slot);
-            if (it != cache_.end()) {
-                return it->second;
+
+            LUID render_luid{};
+            const bool have_render_luid = device_adapter_luid(render_device, render_luid);
+            const bool same_gpu =
+                !have_render_luid || same_luid(render_luid, session->adapter_luid_);
+
+            if (same_gpu) {
+                auto it = cache_.find(record.slot);
+                if (it != cache_.end()) {
+                    return it->second;
+                }
+
+                ID3D11Device1* device1 = nullptr;
+                if (SUCCEEDED(render_device->QueryInterface(__uuidof(ID3D11Device1),
+                                                            reinterpret_cast<void**>(&device1))) &&
+                    device1 != nullptr) {
+                    ID3D11Texture2D* texture = nullptr;
+                    const HRESULT hr = device1->OpenSharedResource1(
+                        slot->shared_handle, __uuidof(ID3D11Texture2D),
+                        reinterpret_cast<void**>(&texture));
+                    device1->Release();
+                    if (SUCCEEDED(hr) && texture != nullptr) {
+                        cache_.emplace(record.slot, texture);
+                        return texture;
+                    }
+                }
             }
 
-            ID3D11Device1* device1 = nullptr;
-            if (FAILED(render_device->QueryInterface(__uuidof(ID3D11Device1),
-                                                     reinterpret_cast<void**>(&device1))) ||
-                device1 == nullptr) {
+            // Cross-adapter fallback (or OpenSharedResource1 refused): enable
+            // staging readback on the capture thread and upload to a texture
+            // owned by render_device.
+            session->cpu_bridge_enabled_.store(true, std::memory_order_release);
+            const auto& cpu = session->cpu_frame_;
+            if (cpu.size_px.width <= 0 || cpu.size_px.height <= 0 || cpu.pixels.empty() ||
+                cpu.row_pitch == 0) {
                 return nullptr;
             }
-            ID3D11Texture2D* texture = nullptr;
-            const HRESULT hr = device1->OpenSharedResource1(slot->shared_handle,
-                                                            __uuidof(ID3D11Texture2D),
-                                                            reinterpret_cast<void**>(&texture));
-            device1->Release();
-            if (FAILED(hr) || texture == nullptr) {
-                return nullptr;
+            if (cpu_upload_texture_ == nullptr || cpu_upload_size_ != cpu.size_px) {
+                if (cpu_upload_texture_) {
+                    cpu_upload_texture_->Release();
+                    cpu_upload_texture_ = nullptr;
+                }
+                cpu_upload_size_ = SizePx{};
+                D3D11_TEXTURE2D_DESC desc{};
+                desc.Width = static_cast<UINT>(cpu.size_px.width);
+                desc.Height = static_cast<UINT>(cpu.size_px.height);
+                desc.MipLevels = 1;
+                desc.ArraySize = 1;
+                desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                desc.SampleDesc.Count = 1;
+                desc.Usage = D3D11_USAGE_DEFAULT;
+                desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                if (FAILED(render_device->CreateTexture2D(&desc, nullptr, &cpu_upload_texture_)) ||
+                    cpu_upload_texture_ == nullptr) {
+                    cpu_upload_texture_ = nullptr;
+                    return nullptr;
+                }
+                cpu_upload_size_ = cpu.size_px;
             }
-            cache_.emplace(record.slot, texture);
-            return texture;
+            ID3D11DeviceContext* render_ctx = nullptr;
+            render_device->GetImmediateContext(&render_ctx);
+            if (render_ctx == nullptr) return nullptr;
+            render_ctx->UpdateSubresource(cpu_upload_texture_, 0, nullptr, cpu.pixels.data(),
+                                          cpu.row_pitch, 0);
+            render_ctx->Release();
+            return cpu_upload_texture_;
         } catch (...) {
             return nullptr;
         }
@@ -874,6 +1075,11 @@ private:
             }
         }
         cache_.clear();
+        if (cpu_upload_texture_) {
+            cpu_upload_texture_->Release();
+            cpu_upload_texture_ = nullptr;
+        }
+        cpu_upload_size_ = SizePx{};
         cache_device_ = nullptr;
     }
 
@@ -884,6 +1090,8 @@ private:
 
     std::mutex cache_mutex_;
     std::unordered_map<std::uint32_t, ID3D11Texture2D*> cache_;
+    ID3D11Texture2D* cpu_upload_texture_{nullptr};
+    SizePx cpu_upload_size_{};
     ID3D11Device* cache_device_{nullptr};
     std::uint64_t cache_generation_{0};
 };

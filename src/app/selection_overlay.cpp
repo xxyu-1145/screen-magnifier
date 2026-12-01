@@ -260,15 +260,42 @@ void draw_handles(HDC dc, const RectPx& bounds, const RectPx& origin, HBRUSH fac
     }
 }
 
-// A bar across the bottom of the desktop carrying the instructions and two
-// buttons. It exists because relying on the Enter key alone made confirming a
-// region depend on this window actually holding focus, which Windows is free to
-// refuse; a mouse target always works.
-void draw_hint_bar(HDC dc, SizePx client, UINT dpi, RECT& bar_out, RECT& ok_out,
+// Resolves the monitor that owns `point_px` (or the primary monitor / full
+// virtual desktop when topology is unavailable), returning both its full rect
+// and its work area in virtual-desktop pixels plus its effective DPI.
+void monitor_bounds_for_point(const TopologySnapshot& topo, bool have_point, PointPx point_px,
+                              const RectPx& fallback_vd, UINT fallback_dpi,
+                              RectPx& monitor_out, RectPx& work_out, UINT& dpi_out) noexcept {
+    const MonitorInfoPx* mon = nullptr;
+    if (have_point && !topo.monitors.empty()) {
+        mon = topo.monitor_at(point_px);
+    }
+    if (!mon) mon = topo.primary();
+    if (!mon && !topo.monitors.empty()) mon = &topo.monitors.front();
+    if (mon) {
+        monitor_out = mon->monitor_rect_px;
+        work_out = is_empty(mon->work_rect_px) ? mon->monitor_rect_px : mon->work_rect_px;
+        dpi_out = mon->dpi > 0 ? static_cast<UINT>(mon->dpi) : fallback_dpi;
+        return;
+    }
+    monitor_out = fallback_vd;
+    work_out = fallback_vd;
+    dpi_out = fallback_dpi > 0 ? fallback_dpi : 96u;
+}
+
+// A bar across the bottom of the active monitor's work area carrying the
+// instructions and two buttons. It exists because relying on the Enter key
+// alone made confirming a region depend on this window actually holding focus,
+// which Windows is free to refuse; a mouse target always works.
+void draw_hint_bar(HDC dc, const RECT& area_client, UINT dpi, RECT& bar_out, RECT& ok_out,
                    RECT& cancel_out) noexcept {
     bar_out = RECT{};
     ok_out = RECT{};
     cancel_out = RECT{};
+
+    const int area_w = static_cast<int>(area_client.right - area_client.left);
+    const int area_h = static_cast<int>(area_client.bottom - area_client.top);
+    if (area_w <= 0 || area_h <= 0) return;
 
     // The bar used to draw in fixed 14 px, which shrank relative to everything
     // else as the monitor's scale factor grew.
@@ -299,11 +326,12 @@ void draw_hint_bar(HDC dc, SizePx client, UINT dpi, RECT& bar_out, RECT& ok_out,
     const int bar_h = std::max(48, static_cast<int>(hint_size.cy) + 2 * pad);
 
     int bar_w = pad + static_cast<int>(hint_size.cx) + gap + ok_w + gap + cancel_w + pad;
-    const int max_w = client.width - 40;
+    const int max_w = std::max(120, area_w - 40);
     if (bar_w > max_w) bar_w = max_w;          // the hint elides; the buttons stay
 
-    const int x = (client.width - bar_w) / 2;
-    const int y = client.height - bar_h - 36;
+    const int x = static_cast<int>(area_client.left) + (area_w - bar_w) / 2;
+    const int y = std::max(static_cast<int>(area_client.top),
+                           static_cast<int>(area_client.bottom) - bar_h - 36);
     bar_out = RECT{x, y, x + bar_w, y + bar_h};
 
     HBRUSH bg = CreateSolidBrush(kLabelBg);
@@ -351,7 +379,7 @@ void draw_hint_bar(HDC dc, SizePx client, UINT dpi, RECT& bar_out, RECT& ok_out,
 }
 
 void draw_readout(HDC dc, const SelectionConfig& sel, const RectPx& origin,
-                  SizePx client, UINT dpi) noexcept {
+                  const RECT& bounds_client, UINT dpi) noexcept {
     wchar_t text[96] = {};
     const int w = static_cast<int>(width_of(sel.bounds_px));
     const int h = static_cast<int>(height_of(sel.bounds_px));
@@ -377,10 +405,10 @@ void draw_readout(HDC dc, const SelectionConfig& sel, const RectPx& origin,
     const RECT wr = rect_to_client(sel.bounds_px, origin);
     Px x = wr.left;
     Px y = wr.bottom + kLabelGapPx;
-    if (y + panel_h > client.height) y = wr.top - kLabelGapPx - panel_h;
-    if (y < 0) y = 0;
-    if (x + panel_w > client.width) x = client.width - panel_w;
-    if (x < 0) x = 0;
+    if (y + panel_h > bounds_client.bottom) y = wr.top - kLabelGapPx - panel_h;
+    if (y < bounds_client.top) y = bounds_client.top;
+    if (x + panel_w > bounds_client.right) x = bounds_client.right - panel_w;
+    if (x < bounds_client.left) x = bounds_client.left;
 
     const RECT panel{x, y, x + panel_w, y + panel_h};
     HBRUSH bg = CreateSolidBrush(kLabelBg);
@@ -533,6 +561,13 @@ void SelectionOverlay::open(const SelectionConfig& initial) {
     draft_.corner_radius_px = clamp_corner_radius(draft_.corner_radius_px, draft_.bounds_px);
     start_ = draft_;
     anchor_px_ = PointPx{};
+    POINT cursor{};
+    if (GetCursorPos(&cursor)) {
+        last_pointer_px_ = PointPx{cursor.x, cursor.y};
+        has_pointer_ = true;
+    } else {
+        has_pointer_ = false;
+    }
     dragging_ = false;
     has_selection_ = !is_empty(draft_.bounds_px);
 
@@ -568,6 +603,10 @@ void SelectionOverlay::set_virtual_desktop(RectPx rect_px) {
         throw std::invalid_argument("SelectionOverlay::set_virtual_desktop: empty rect");
     }
     virtual_desktop_px_ = rect_px;
+    if (topology_.virtual_desktop_px != rect_px) {
+        topology_ = TopologySnapshot{};
+        topology_.virtual_desktop_px = rect_px;
+    }
     draft_.bounds_px = clamp_into(draft_.bounds_px, virtual_desktop_px_);
     draft_.corner_radius_px = clamp_corner_radius(draft_.corner_radius_px, draft_.bounds_px);
     has_selection_ = has_selection_ && !is_empty(draft_.bounds_px);
@@ -577,6 +616,14 @@ void SelectionOverlay::set_virtual_desktop(RectPx rect_px) {
                  height_of(rect_px), SWP_NOACTIVATE | (active_ ? SWP_SHOWWINDOW : 0u));
     rebuild_backbuffer();
     if (active_) paint();
+}
+
+void SelectionOverlay::set_topology(const TopologySnapshot& topology) {
+    if (is_empty(topology.virtual_desktop_px)) {
+        throw std::invalid_argument("SelectionOverlay::set_topology: empty virtual desktop");
+    }
+    topology_ = topology;
+    set_virtual_desktop(topology.virtual_desktop_px);
 }
 
 void SelectionOverlay::commit() {
@@ -681,9 +728,26 @@ void SelectionOverlay::paint() {
     }
 
     update_loupe();
-    const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 96;
-    if (show) draw_readout(mem_dc_, draft_, origin, buffer_size_, dpi);
-    draw_hint_bar(mem_dc_, buffer_size_, dpi, hint_bar_, ok_button_, cancel_button_);
+    const UINT window_dpi = hwnd_ ? GetDpiForWindow(hwnd_) : 96u;
+    if (show) {
+        const PointPx sel_center{
+            draft_.bounds_px.left + width_of(draft_.bounds_px) / 2,
+            draft_.bounds_px.top + height_of(draft_.bounds_px) / 2};
+        RectPx readout_mon{};
+        RectPx readout_work{};
+        UINT readout_dpi = window_dpi;
+        monitor_bounds_for_point(topology_, true, sel_center, virtual_desktop_px_, window_dpi,
+                                 readout_mon, readout_work, readout_dpi);
+        draw_readout(mem_dc_, draft_, origin, rect_to_client(readout_mon, origin), readout_dpi);
+    }
+
+    RectPx hint_mon{};
+    RectPx hint_work{};
+    UINT hint_dpi = window_dpi;
+    monitor_bounds_for_point(topology_, has_pointer_, last_pointer_px_, virtual_desktop_px_,
+                             window_dpi, hint_mon, hint_work, hint_dpi);
+    draw_hint_bar(mem_dc_, rect_to_client(hint_work, origin), hint_dpi, hint_bar_, ok_button_,
+                  cancel_button_);
     fix_alpha(static_cast<std::uint32_t*>(mem_bits_), buffer_size_);
 
     BLENDFUNCTION blend{};
@@ -711,15 +775,30 @@ void SelectionOverlay::update_loupe() {
     const RectPx& origin = virtual_desktop_px_;
     const PointPx c{cursor.x - origin.left, cursor.y - origin.top};
 
+    // Keep the loupe inside the monitor currently under the cursor so it cannot
+    // slide into a dead zone on an asymmetric multi-monitor desktop.
+    RectPx mon_rect{};
+    RectPx work_rect{};
+    UINT mon_dpi = 96u;
+    monitor_bounds_for_point(topology_, true, PointPx{cursor.x, cursor.y}, virtual_desktop_px_,
+                             96u, mon_rect, work_rect, mon_dpi);
+    const RECT mc = rect_to_client(mon_rect, origin);
+    const Px min_x = std::clamp<Px>(mc.left + kLoupeRadiusPx, kLoupeRadiusPx,
+                                    std::max<Px>(kLoupeRadiusPx, buffer_size_.width - kLoupeRadiusPx));
+    const Px max_x = std::clamp<Px>(mc.right - kLoupeRadiusPx, min_x,
+                                    std::max<Px>(min_x, buffer_size_.width - kLoupeRadiusPx));
+    const Px min_y = std::clamp<Px>(mc.top + kLoupeRadiusPx, kLoupeRadiusPx,
+                                    std::max<Px>(kLoupeRadiusPx, buffer_size_.height - kLoupeRadiusPx));
+    const Px max_y = std::clamp<Px>(mc.bottom - kLoupeRadiusPx, min_y,
+                                    std::max<Px>(min_y, buffer_size_.height - kLoupeRadiusPx));
+
     // Never let the loupe cover the pixel it is inspecting.
     Px cx = c.x + kLoupeGapPx + kLoupeRadiusPx;
     Px cy = c.y + kLoupeGapPx + kLoupeRadiusPx;
-    if (cx + kLoupeRadiusPx > buffer_size_.width) cx = c.x - kLoupeGapPx - kLoupeRadiusPx;
-    if (cy + kLoupeRadiusPx > buffer_size_.height) cy = c.y - kLoupeGapPx - kLoupeRadiusPx;
-    cx = std::clamp<Px>(cx, kLoupeRadiusPx,
-                        std::max<Px>(kLoupeRadiusPx, buffer_size_.width - kLoupeRadiusPx));
-    cy = std::clamp<Px>(cy, kLoupeRadiusPx,
-                        std::max<Px>(kLoupeRadiusPx, buffer_size_.height - kLoupeRadiusPx));
+    if (cx > max_x) cx = c.x - kLoupeGapPx - kLoupeRadiusPx;
+    if (cy > max_y) cy = c.y - kLoupeGapPx - kLoupeRadiusPx;
+    cx = std::clamp<Px>(cx, min_x, max_x);
+    cy = std::clamp<Px>(cy, min_y, max_y);
 
     const Px src_half = kLoupeRadiusPx / kLoupeZoom;
     bool blitted = false;
@@ -872,8 +951,10 @@ LRESULT SelectionOverlay::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
 
         case WM_MOUSEMOVE: {
+            const PointPx cursor = point_from_lparam(lp, virtual_desktop_px_);
+            last_pointer_px_ = cursor;
+            has_pointer_ = true;
             if (dragging_) {
-                const PointPx cursor = point_from_lparam(lp, virtual_desktop_px_);
                 apply_drag(draft_, start_, anchor_px_, cursor, virtual_desktop_px_);
                 draft_.corner_radius_px =
                     clamp_corner_radius(draft_.corner_radius_px, draft_.bounds_px);
@@ -897,11 +978,14 @@ LRESULT SelectionOverlay::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_LBUTTONDOWN:
             if (active_) {
-                // point_from_lparam yields the domain point type, not POINT.
-                const PointPx hit = point_from_lparam(lp, virtual_desktop_px_);
-                const POINT pt{hit.x, hit.y};
+                // ok_button_ and cancel_button_ are recorded in client coords;
+                // do not add virtual_desktop_px_.left/top before hit-testing
+                // them or clicks fail whenever a monitor sits left of or above
+                // the primary display.
+                const POINT client_pt{static_cast<LONG>(static_cast<short>(LOWORD(lp))),
+                                      static_cast<LONG>(static_cast<short>(HIWORD(lp)))};
                 bool over_ok = false;
-                if (over_hint_button(pt, over_ok)) {
+                if (over_hint_button(client_pt, over_ok)) {
                     // Confirming with the mouse does not depend on this window
                     // holding keyboard focus, which SetForegroundWindow is not
                     // always granted.
@@ -913,6 +997,8 @@ LRESULT SelectionOverlay::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
                 anchor_px_ = point_from_lparam(lp, virtual_desktop_px_);
+                last_pointer_px_ = anchor_px_;
+                has_pointer_ = true;
                 start_ = draft_;
                 dragging_ = true;
                 SetCapture(hwnd);

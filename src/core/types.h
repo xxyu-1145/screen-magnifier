@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -141,6 +142,70 @@ constexpr RectPx clamp_into(const RectPx& r, const RectPx& bounds) noexcept {
     out.right = out.left + w;
     out.bottom = out.top + h;
     return out;
+}
+
+// Ensures a rectangle sits on at least one physical monitor in a potentially
+// non-rectangular multi-monitor layout (e.g. mixed resolutions / vertical
+// offsets that create dead zones inside virtual_desktop_px).
+//
+// Cross-monitor rectangles are preserved whenever their visible overlap across
+// the monitor set meets `min_visible_edge_px` in both axes and area. Otherwise
+// the rectangle is slid intact onto the nearest monitor (Chebyshev distance
+// from the rectangle's centre) so it can never be stranded in a dead zone.
+constexpr RectPx ensure_rect_on_monitors(const RectPx& r, std::span<const RectPx> monitors,
+                                         Px min_visible_edge_px = 1) noexcept {
+    const RectPx rect = normalize(r);
+    if (is_empty(rect) || monitors.empty()) return rect;
+
+    const Px w = width_of(rect);
+    const Px h = height_of(rect);
+    const Px edge = min_visible_edge_px < 1 ? 1 : min_visible_edge_px;
+    const Px need_w = w < edge ? w : edge;
+    const Px need_h = h < edge ? h : edge;
+    const std::int64_t need_area =
+        static_cast<std::int64_t>(need_w) * static_cast<std::int64_t>(need_h);
+
+    RectPx visible_box{};
+    std::int64_t visible_area = 0;
+    for (const RectPx& raw : monitors) {
+        const RectPx m = normalize(raw);
+        if (is_empty(m)) continue;
+        const RectPx over = intersect(rect, m);
+        if (is_empty(over)) continue;
+        visible_box = unite(visible_box, over);
+        visible_area += static_cast<std::int64_t>(width_of(over)) *
+                        static_cast<std::int64_t>(height_of(over));
+    }
+    if (visible_area >= need_area && !is_empty(visible_box) &&
+        width_of(visible_box) >= need_w && height_of(visible_box) >= need_h) {
+        return rect;
+    }
+
+    const PointPx center{rect.left + w / 2, rect.top + h / 2};
+    const auto axis_gap = [](Px lo, Px hi, Px v) noexcept -> std::int64_t {
+        const std::int64_t lo64 = lo;
+        const std::int64_t hi64 = hi;
+        const std::int64_t v64 = v;
+        if (v64 < lo64) return lo64 - v64;
+        const std::int64_t last = hi64 - 1;
+        return v64 > last ? v64 - last : 0;
+    };
+
+    const RectPx* best = nullptr;
+    std::int64_t best_gap = 0;
+    for (const RectPx& raw : monitors) {
+        if (is_empty(normalize(raw))) continue;
+        const RectPx m = normalize(raw);
+        const std::int64_t dx = axis_gap(m.left, m.right, center.x);
+        const std::int64_t dy = axis_gap(m.top, m.bottom, center.y);
+        const std::int64_t gap = dx > dy ? dx : dy;
+        if (best == nullptr || gap < best_gap) {
+            best = &raw;
+            best_gap = gap;
+        }
+    }
+    if (best == nullptr) return rect;
+    return clamp_into(rect, normalize(*best));
 }
 
 // Integer-only resize of every edge by a delta, then normalize.

@@ -54,8 +54,10 @@ struct DuplicationProbe {
 };
 
 // Answers the only question the factory can ask without a topology service:
-// will Desktop Duplication open on any output at all? The probe's own
-// duplication is released before returning so the real backend can take it.
+// will Desktop Duplication open on any output at all? Each adapter gets its own
+// probe device because DuplicateOutput rejects a device created on another
+// adapter. The probe's own duplication is released before returning so the real
+// backend can take it.
 DuplicationProbe probe_desktop_duplication() noexcept {
     DuplicationProbe probe;
 
@@ -65,23 +67,41 @@ DuplicationProbe probe_desktop_duplication() noexcept {
         return probe;
     }
 
-    ID3D11Device* device = nullptr;
-    ID3D11DeviceContext* context = nullptr;
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0,
                                         D3D_FEATURE_LEVEL_10_1};
-    const HRESULT dhr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 3,
-                                          D3D11_SDK_VERSION, &device, nullptr, &context);
-    if (FAILED(dhr) || device == nullptr) {
-        if (context) {
-            context->Release();
-        }
-        factory->Release();
-        return probe;
-    }
 
     IDXGIAdapter1* adapter = nullptr;
     for (UINT a = 0; factory->EnumAdapters1(a, &adapter) == S_OK && !probe.duplication_available;
          ++a) {
+        IDXGIOutput* first_output = nullptr;
+        if (adapter->EnumOutputs(0, &first_output) != S_OK || first_output == nullptr) {
+            adapter->Release();
+            continue;
+        }
+        first_output->Release();
+
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        const HRESULT dhr =
+            D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, levels, 3,
+                              D3D11_SDK_VERSION, &device, nullptr, &context);
+        if (FAILED(dhr) || device == nullptr) {
+            if (context) context->Release();
+            if (!probe.saw_error) {
+                probe.saw_error = true;
+                probe.first_error = dhr;
+                probe.first_error_output = static_cast<std::uint32_t>(probe.output_count);
+            }
+            // Still count this adapter's outputs so the caller knows outputs exist.
+            IDXGIOutput* output = nullptr;
+            for (UINT o = 0; adapter->EnumOutputs(o, &output) == S_OK; ++o) {
+                ++probe.output_count;
+                output->Release();
+            }
+            adapter->Release();
+            continue;
+        }
+
         IDXGIOutput* output = nullptr;
         for (UINT o = 0; adapter->EnumOutputs(o, &output) == S_OK; ++o) {
             const std::uint32_t ordinal = static_cast<std::uint32_t>(probe.output_count);
@@ -108,11 +128,12 @@ DuplicationProbe probe_desktop_duplication() noexcept {
                 break;
             }
         }
+
+        if (context) context->Release();
+        device->Release();
         adapter->Release();
     }
 
-    context->Release();
-    device->Release();
     factory->Release();
     return probe;
 }

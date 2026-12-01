@@ -1105,6 +1105,67 @@ void test_hostile_config_input() {
     CHECK(!mag::from_json(flood, sink));
 }
 
+void test_multimonitor_dead_zone_snap() {
+    // Real asymmetric dual-monitor geometry: landscape primary + portrait
+    // secondary at negative coordinates, leaving dead zones above and below
+    // the primary display inside virtual_desktop_px.
+    const RectPx primary = mk(0, 0, 2560, 1440);
+    const RectPx secondary = mk(-1600, -484, 0, 2076);
+    const std::array<RectPx, 2> monitors{primary, secondary};
+
+    // Completely inside primary or secondary: untouched.
+    const RectPx on_primary = mk(100, 100, 420, 340);
+    CHECK(mag::ensure_rect_on_monitors(on_primary, monitors, 1) == on_primary);
+    const RectPx on_secondary = mk(-1200, -300, -880, -60);
+    CHECK(mag::ensure_rect_on_monitors(on_secondary, monitors, 1) == on_secondary);
+
+    // Cross-monitor selection straddling x=0: preserved intact.
+    const RectPx cross_sel = mk(-160, 200, 160, 440);
+    CHECK(mag::ensure_rect_on_monitors(cross_sel, monitors, 1) == cross_sel);
+
+    // Cross-monitor window straddling x=0 (60 px on each side, total 120 >= 64): preserved.
+    const RectPx cross_win = mk(-60, 200, 60, 320);
+    CHECK(mag::ensure_rect_on_monitors(cross_win, monitors, 64) == cross_win);
+
+    // Selection dropped into dead zone below primary (x=[400,720), y=[1600,1840)):
+    // snaps up onto primary (closest monitor), preserving size.
+    const RectPx dead_below = mk(400, 1600, 720, 1840);
+    const RectPx snapped_below = mag::ensure_rect_on_monitors(dead_below, monitors, 1);
+    CHECK(mag::width_of(snapped_below) == 320);
+    CHECK(mag::height_of(snapped_below) == 240);
+    CHECK(mag::intersects(snapped_below, primary));
+    CHECK(snapped_below.bottom <= primary.bottom);
+
+    // Selection dropped into dead zone above primary (x=[500,820), y=[-400,-160)):
+    // snaps down onto primary.
+    const RectPx dead_above = mk(500, -400, 820, -160);
+    const RectPx snapped_above = mag::ensure_rect_on_monitors(dead_above, monitors, 1);
+    CHECK(mag::width_of(snapped_above) == 320);
+    CHECK(mag::height_of(snapped_above) == 240);
+    CHECK(mag::intersects(snapped_above, primary));
+    CHECK(snapped_above.top >= primary.top);
+
+    // Selection in dead zone close to secondary's right edge (x=[50,250), y=[1800,2000)):
+    // center (150, 1900) is 151 px from secondary vs 461 px from primary -> snaps to secondary.
+    const RectPx dead_near_sec = mk(50, 1800, 250, 2000);
+    const RectPx snapped_sec = mag::ensure_rect_on_monitors(dead_near_sec, monitors, 1);
+    CHECK(mag::intersects(snapped_sec, secondary));
+    CHECK(snapped_sec.right <= secondary.right);
+
+    // Output window poking only a 5 px sliver onto primary (below 64 px grab threshold):
+    // must snap back so the user can always grab it.
+    const RectPx sliver_win = mk(400, 1435, 1680, 2395);
+    const RectPx snapped_win = mag::ensure_rect_on_monitors(sliver_win, monitors, 64);
+    CHECK(mag::width_of(snapped_win) == 1280);
+    CHECK(mag::height_of(snapped_win) == 960);
+    CHECK(snapped_win.bottom <= primary.bottom);
+    CHECK(snapped_win.top >= primary.top);
+
+    // Empty monitor list passes through untouched.
+    const std::span<const RectPx> none{};
+    CHECK(mag::ensure_rect_on_monitors(dead_below, none, 1) == dead_below);
+}
+
 }  // namespace
 
 int main() {
@@ -1120,6 +1181,7 @@ int main() {
     test_magnification_controller();
     test_display_adaptation();
     test_hostile_config_input();
+    test_multimonitor_dead_zone_snap();
     test_viewport();
     test_ratio_lock();
     test_hotkey_text();

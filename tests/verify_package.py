@@ -231,7 +231,9 @@ def main() -> int:
             # opaque black of a window with nothing in it.
             try:
                 from PIL import ImageGrab
-                win = ImageGrab.grab(all_screens=True).convert("RGB").crop((x0, y0, x1, y1))
+                vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)
+                win = ImageGrab.grab(all_screens=True).convert("RGB").crop(
+                    (x0 - vx, y0 - vy, x1 - vx, y1 - vy))
                 px = win.load()
                 step = max(1, min(win.width, win.height) // 60)
                 n = dark = 0

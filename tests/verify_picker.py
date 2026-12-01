@@ -29,6 +29,7 @@ CONFIG = Path(os.environ.get("APPDATA", "")) / "Magnifier" / "config.json"
 u = ctypes.WinDLL("user32", use_last_error=True)
 k = ctypes.WinDLL("kernel32")
 gdi = ctypes.WinDLL("gdi32")
+shcore = ctypes.WinDLL("shcore")
 
 BM_CLICK = 0x00F5
 PICK_ID = 1300
@@ -37,8 +38,30 @@ WM_LBUTTONDBLCLK = 0x0203
 WM_KEYDOWN, WM_KEYUP = 0x0100, 0x0101
 VK_RETURN = 0x0D
 MK_LBUTTON = 0x0001
+MONITOR_DEFAULTTONEAREST = 2
 
 u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("rcMonitor", wt.RECT),
+        ("rcWork", wt.RECT),
+        ("dwFlags", wt.DWORD),
+    ]
+
+
+def monitor_work_and_dpi(sx: int, sy: int) -> tuple[tuple[int, int, int, int], int]:
+    """Work rectangle (virtual desktop px) and effective DPI of the monitor at (sx, sy)."""
+    hmon = u.MonitorFromPoint(wt.POINT(sx, sy), MONITOR_DEFAULTTONEAREST)
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    u.GetMonitorInfoW(hmon, ctypes.byref(mi))
+    dx, dy = wt.UINT(96), wt.UINT(96)
+    shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy))
+    w = mi.rcWork
+    return (w.left, w.top, w.right, w.bottom), int(dx.value or 96)
 
 
 def windows(pid, cls, visible_only=False):
@@ -114,8 +137,10 @@ def measure(text, face="Microsoft YaHei UI", height=-14):
     return size.cx, size.cy
 
 
-def confirm_button_centre(client_w, client_h, dpi, hint, ok_text, cancel_text):
+def confirm_button_centre(area_client, dpi, hint, ok_text, cancel_text):
     """Where draw_hint_bar() puts the confirm button, in client coordinates."""
+    left, top, right, bottom = area_client
+    area_w = right - left
     font_h = -muldiv(14, dpi)
     hint_cx, hint_cy = measure(hint, height=font_h)
     ok_cx, _ = measure(ok_text, height=font_h)
@@ -126,9 +151,9 @@ def confirm_button_centre(client_w, client_h, dpi, hint, ok_text, cancel_text):
     cancel_w = max(84, cancel_cx + 2 * button_pad)
     bar_h = max(48, hint_cy + 2 * pad)
     bar_w = pad + hint_cx + gap + ok_w + gap + cancel_w + pad
-    bar_w = min(bar_w, client_w - 40)
-    x = (client_w - bar_w) // 2
-    y = client_h - bar_h - 36
+    bar_w = min(bar_w, max(120, area_w - 40))
+    x = left + (area_w - bar_w) // 2
+    y = max(top, bottom - bar_h - 36)
 
     ok_right = x + bar_w - pad - cancel_w - gap
     ok_left = ok_right - ok_w
@@ -179,6 +204,8 @@ def main() -> int:
         return 1
 
     failures = 0
+    orig_cursor = wt.POINT()
+    had_cursor = bool(u.GetCursorPos(ctypes.byref(orig_cursor)))
     try:
         time.sleep(2.0)
 
@@ -188,16 +215,24 @@ def main() -> int:
         if entry is None:
             return 1
         ph, _, prect = entry
+        ox, oy = prect[0], prect[1]
         cw, ch = prect[2] - prect[0], prect[3] - prect[1]
-        drag(ph, 400, 300, 780, 620)
-        dpi = u.GetDpiForWindow(ph)
-        bx, by = confirm_button_centre(cw, ch, dpi, "", "", "")
-        # The hint string is only used for its width; measure the real one.
+        # Park the real cursor on the primary monitor so ReleaseCapture() keeps
+        # the hint bar on the primary monitor even if the user's mouse started
+        # on another display.
+        u.SetCursorPos(780, 620)
+        time.sleep(0.1)
+        # Drag on the primary display using overlay client coordinates.
+        drag(ph, 400 - ox, 300 - oy, 780 - ox, 620 - oy)
+        work, dpi = monitor_work_and_dpi(780, 620)
+        area_client = (work[0] - ox, work[1] - oy, work[2] - ox, work[3] - oy)
         bx, by = confirm_button_centre(
-            cw, ch, dpi,
+            area_client, dpi,
             "拖动框选 · 方向键微调 · 1-4 或 Tab 换形状 · Enter 确认 · Esc 取消",
             "确定", "取消")
-        print(f"    confirm button at client ({bx},{by}) of {cw}x{ch}")
+        print(f"    confirm button at client ({bx},{by}) of {cw}x{ch} (work={work}, dpi={dpi})")
+        u.SetCursorPos(bx + ox, by + oy)
+        time.sleep(0.15)
         u.PostMessageW(ph, WM_LBUTTONDOWN, MK_LBUTTON, lparam(bx, by))
         u.PostMessageW(ph, WM_LBUTTONUP, 0, lparam(bx, by))
         time.sleep(2.0)
@@ -215,8 +250,9 @@ def main() -> int:
         entry = open_picker(p, "move")
         if entry is None:
             return 1
-        ph = entry[0]
-        drag(ph, 500, 400, 700, 500)          # grab inside and move by (+200,+100)
+        ph, _, prect = entry
+        ox, oy = prect[0], prect[1]
+        drag(ph, 500 - ox, 400 - oy, 700 - ox, 500 - oy)   # grab inside and move by (+200,+100)
         time.sleep(0.4)
         u.PostMessageW(ph, WM_KEYDOWN, VK_RETURN, 0)
         u.PostMessageW(ph, WM_KEYUP, VK_RETURN, 0)
@@ -234,9 +270,10 @@ def main() -> int:
         entry = open_picker(p, "dblclick")
         if entry is None:
             return 1
-        ph = entry[0]
-        drag(ph, 200, 200, 500, 460)
-        inside = ((200 + 500) // 2, (200 + 460) // 2)
+        ph, _, prect = entry
+        ox, oy = prect[0], prect[1]
+        drag(ph, 200 - ox, 200 - oy, 500 - ox, 460 - oy)
+        inside = ((200 + 500) // 2 - ox, (200 + 460) // 2 - oy)
         u.PostMessageW(ph, WM_LBUTTONDBLCLK, MK_LBUTTON, lparam(*inside))
         time.sleep(2.0)
         confirmed = selection()
@@ -248,6 +285,8 @@ def main() -> int:
             print("    FAIL: the double click did not confirm")
             failures += 1
     finally:
+        if had_cursor:
+            u.SetCursorPos(orig_cursor.x, orig_cursor.y)
         if p.poll() is None:
             p.terminate()
             try:
