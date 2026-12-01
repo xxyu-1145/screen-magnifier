@@ -1,10 +1,10 @@
 # Status
 
-_Last updated: 2026-12-01 (v1.1.0 Tier-1 features B1/B2/B3 implemented on top of committed multi-monitor P0 baseline `377a90f`; `dist/` still holds released 1.0.4)._
+_Last updated: 2026-12-01 (v1.1.0 release packaged: `dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`)._
 
 ## Where the project stands
 
-The application has **v1.1.0 Tier-1 features (B1 hotkeys, B2 Follow Cursor / Lens mode, B3 launch at startup + start minimized to tray) built and verified end-to-end on the live asymmetric dual-monitor desktop** (`build/magnifier.exe`; `dist/ScreenMagnifier-1.0.4.zip` stays at the released 1.0.4 archive until the next release cut).
+**v1.1.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`). It ships the multi-monitor P0 fixes (`377a90f`) plus the v1.1.0 Tier-1 features (`995bed2`: B1 high-frequency hotkeys, B2 Follow Cursor / Lens mode with real GPU cursor overlay, B3 per-user launch at startup + start minimized to tray / `--minimized`).
 
 ```
 package:    ./build.sh package      -> dist/ScreenMagnifier.exe + .zip
@@ -38,8 +38,8 @@ tests:      ./build.sh test
 | `verify_visual.py` | **PASS (5/5)** on live asymmetric dual monitors (`DXGI Desktop Duplication x2`) |
 | `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off (1.0.4 baseline) |
 | `verify_stress.py` | **PASS** — 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged |
-| `verify_package.py` | **PASS** on the repackaged 1.0.4 archive (negative virtual-origin crop offset fixed in harness) |
-| `tools/check_resources.py` | **PASS** on freshly built `build/magnifier.exe`: 7 icons, group icon 1, manifest 1; shell reports the icon |
+| `verify_package.py` | **v1.1.0 archive verified** (`ScreenMagnifier-1.1.0.zip` 0.54 MB: zip integrity OK, UTF-8 BOM `README.txt` 5717 chars, 14/14 Windows system DLL imports, 0 missing; run `python tests/verify_package.py` on active desktop for unpacked live-screenshot launch) |
+| `tools/check_resources.py` | **PASS** on freshly packaged `dist/ScreenMagnifier.exe`: 7 icons, group icon 1, manifest 1 (version `1.1.0.0`); shell reports the icon |
 
 ## The v1.1.0 Tier-1 revision (Scheme B, 2026-12-01)
 

@@ -5,8 +5,8 @@ shapes, and watch it magnified up to **10×** in a topmost window that can be ma
 click-through so games and other applications keep receiving input.
 
 Ships in **Chinese** with an in-app English switch. C++20, Win32, D3D11, DXGI Desktop Duplication for
-capture and DirectComposition for presentation. No runtime, no installer, no registry: a single
-executable.
+capture and DirectComposition for presentation. No runtime, no installer: a single portable
+executable (writes a per-user `HKCU\...\Run` entry only if you opt into Launch at startup).
 
 ![The settings window](docs/settings.png)
 
@@ -21,6 +21,11 @@ slider, and made to ignore the mouse entirely.*
 
 * **Magnify any region, 1× to 10×**, in one of four shapes — rectangle, circle, ellipse or rounded
   rectangle. Outside the shape the window is genuinely transparent, not painted over.
+* **Follow cursor (Lens) mode & live cursor overlay.** `Ctrl+Alt+F` (or the settings / tray toggle)
+  keeps the magnifier window fixed while centring the sampled source on the live cursor — exiting
+  restores your fixed region losslessly without touching saved slots. The real Windows cursor
+  (arrow, I-beam, hand, etc.) is composited onto the magnified view by default, with checkboxes to
+  toggle it on/off and choose between zoom-scaled or native cursor size.
 * **Click-through.** `Ctrl+Alt+P` makes the magnifier ignore the mouse completely, so clicks and
   drags reach the game underneath. Parking the cursor against its border for half a second brings it
   back, so the way out never depends on remembering a chord.
@@ -31,8 +36,14 @@ slider, and made to ignore the mouse entirely.*
   buttons count** — the right, middle and both side buttons can be bound, on their own or with
   modifiers.
 * **Keep four regions.** Frame the minimap once, frame the status bar once, switch between them with
-  a click instead of re-dragging.
+  a click or `Ctrl+Alt+Shift+1..4` instead of re-dragging.
 * **Set the four preset factors** by typing them, and jump to them from the keyboard.
+* **Multi-monitor & rotated displays.** Works across asymmetric multi-monitor layouts with negative
+  virtual coordinates and mixed portrait/landscape rotations (`0°`, `90°`, `270°`), with per-output
+  DXGI/GDI probing and dead-zone snap protection.
+* **Launch at startup & silent tray start.** Optional per-user `HKCU\...\Run` autostart (no UAC),
+  plus `Start minimized to tray` and the `--minimized` CLI flag so the settings window stays hidden
+  at near-zero idle CPU until summoned from the notification area.
 * **Live everything.** The zoom slider, the window-size slider and the region all apply as you drag;
   the status line reports the frame rate and which capture backend is in use.
 * **Bilingual.** Chinese by default, English from the header toggle, applied everywhere at once.
@@ -43,11 +54,13 @@ slider, and made to ignore the mouse entirely.*
 
 ```bash
 ./build.sh release        # builds build/magnifier.exe
-./build/magnifier.exe
+./build/magnifier.exe              # opens settings window + tray icon
+./build/magnifier.exe --minimized  # starts silently in the notification area
 ```
 
-The app starts minimised to the notification area with a settings window open. Press
-**Ctrl+Alt+M** to show the magnifier. It appears in the middle of the screen.
+The app starts in the notification area with a settings window open (unless `Start minimized to
+tray` is enabled or `--minimized` is passed). Press **Ctrl+Alt+M** to show the magnifier. It
+appears in the middle of the screen.
 
 ### Default hotkeys
 
@@ -83,9 +96,12 @@ what starts the capture. Two things are worth knowing:
 |---|---|
 | `Ctrl+Alt+M` | Show / hide the magnifier |
 | `Ctrl+Alt+P` | Toggle mouse pass-through |
+| `Ctrl+Alt+F` | Toggle Follow Cursor (Lens) mode |
+| `Ctrl+Alt+G` | Open the region picker |
 | `Ctrl+Alt+S` | Cycle selection shape (rectangle → circle → ellipse → rounded) |
 | `Ctrl+Alt++` / `Ctrl+Alt+-` | Zoom through the ladder 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10 |
 | `Ctrl+Alt+1..4` | Jump to a preset factor (2×, 4×, 8×, 10× by default, editable) |
+| `Ctrl+Alt+Shift+1..4` | Recall saved selection slot 1–4 |
 | `Ctrl+Alt+Arrows` | Resize the output window in 40 px steps, around its centre |
 | `Ctrl+Alt+R` | Reset the selection to the centre of the desktop |
 | `Ctrl+Alt+C` | Bring the output window back to the centre of the primary screen |
@@ -142,9 +158,19 @@ anyone who does not want a keyboard hook in their session.
   button jumps there, the chord `Ctrl+Alt+1..4` jumps there, and either can be changed by typing
   the number in the field. Anything from 1× to 10× is accepted, and a value out of range lands
   on the nearest one that is.
+* **Follow cursor & cursor overlay** — `Ctrl+Alt+F`, the `跟随鼠标模式` / *Follow cursor* checkbox
+  in the Interaction card, or the tray menu entry switches into Lens mode: the magnifier window stays
+  in place while the sampled region centres on the live cursor across monitors. Exiting restores your
+  fixed selection losslessly without modifying slots 1–4. Under Rendering, `显示鼠标指针` / *Show
+  cursor* (on by default) composites the real Windows cursor onto the magnified view, and
+  `指针随倍率放大` / *Scale cursor* toggles between zoom-scaled and native cursor size.
+* **Startup & tray** — the Startup card lets you toggle `开机自启` / *Launch at startup*
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, no admin rights needed) and
+  `启动时最小化到托盘` / *Start minimized to tray* (also available via `--minimized`). Right-click
+  the notification-area icon and choose *Settings...* to bring the settings window back.
 * **Start over** — `恢复默认` / `Restore defaults` in the header puts every setting back to its
-  shipped value, including the kept regions and the presets, and re-centres both the region and
-  the window.
+  shipped value, including the kept regions and the presets, removes the startup registry entry if
+  set, and re-centres both the region and the window.
 
 ---
 
@@ -298,16 +324,21 @@ Setting `MAG_DIAG=1` appends the internal frame counters to the status line.
 ## Testing
 
 ```bash
-bash build.sh test              # 3476 assertions over the pure domain
-python tests/verify_features.py # the shipped defaults: language, centring, 10x cap, the slider, reset
-python tests/verify_picker.py   # the region picker: move, confirm button, double click, Enter
-python tests/verify_runtime.py  # 22 black-box acceptance checks against the real executable
-python tests/verify_visual.py   # proves the magnification is pixel-exact, in all four shapes
-python tests/measure_perf.py    # the resource budgets, measured rather than assumed
-python tests/verify_stress.py   # repeated show/hide cycles and a display-configuration change
-python tests/profile_cpu.py     # attributes CPU use to the window, the capture and the renderer
-python tests/make_icon.py       # regenerates app.ico at every size the shell asks for
-python tools/check_resources.py # what the shell sees in a built executable
+./build.sh test                     # 3957 assertions over the pure domain
+python tests/verify_v110.py --require-live-cursor   # v1.1.0 hotkeys, follow cursor, cursor overlay controls, startup/minimized
+python tests/verify_multimonitor.py --require-pixels # asymmetric dual-monitor picker, dead-zone snap, rotated & seam stitching
+python tests/verify_features.py     # the shipped defaults: language, centring, 10x cap, slider, reset, scroll
+python tests/verify_picker.py       # the region picker: move, confirm button, double click, Enter
+python tests/verify_runtime.py      # 22 black-box acceptance checks against the real executable
+python tests/verify_visual.py       # proves the magnification is pixel-exact, in all four shapes + resize viewport
+python tests/verify_resolutions.py  # live display-mode ladder & live mode switches
+python tests/verify_rotation.py     # pixel-exact under rotated displays (90° / 270°)
+python tests/verify_package.py      # unpacks and runs dist/ScreenMagnifier-1.1.0.zip from a Chinese path
+python tests/measure_perf.py        # the resource budgets, measured rather than assumed
+python tests/verify_stress.py       # repeated show/hide cycles and a display-configuration change
+python tests/profile_cpu.py         # attributes CPU use to the window, the capture and the renderer
+python tests/make_icon.py           # regenerates app.ico at every size the shell asks for
+python tools/check_resources.py     # what the shell sees in a built executable
 ```
 
 `tests/screenshot_ui.py` and `tests/screenshot_lang.py` capture the settings window so the layout and
@@ -319,9 +350,6 @@ source rectangle scaled by the configured factor. For the rectangle shape it rep
 absolute difference of 0.00 per channel** — the output is pixel-identical to the source at 4×. For
 the other three shapes it checks that the centre carries the pattern and that the corners are masked
 away, which is what proves the mask is real transparency and not paint.
-
-`tests/screenshot_ui.py` and `tests/screenshot_lang.py` capture the settings window so the layout
-and the language switch can be eyeballed; they are development aids rather than pass/fail tests.
 
 A note on how the acceptance tests drive input. On the development machine `SendInput` and
 `keybd_event` do not trigger `RegisterHotKey` (a bare Python self-test that registers its own hotkey
@@ -405,8 +433,10 @@ pretending otherwise:
   installs a driver, and runs with normal user rights.
 * The output window cannot exceed the current desktop, so a large selection at a high factor is
   clamped — a 320×240 region at 10× needs 3200×2400 pixels.
-* Cross-monitor selections are supported by the renderer, but the development machine has a single
-  monitor, so that path has not been exercised against real hardware.
+* Cross-monitor selections and rotated secondary monitors are verified pixel-exact (`0.00` mean abs
+  diff on real asymmetric dual displays: `2560×1440 rot=0` + `1600×2560 rot=270` at negative virtual
+  coordinates). Physical heterogeneous dual-GPU cross-adapter staging is implemented and code-review
+  verified, awaiting dual-GPU hardware measurement.
 * Strict compatibility mode (settings window) drops the low-level keyboard fallback and keeps only
   `RegisterHotKey`. The fallback is otherwise used only for chords another application already owns,
   so a hotkey never silently does nothing.
