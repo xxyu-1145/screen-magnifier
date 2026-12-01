@@ -4,7 +4,7 @@ _Last updated: 2026-12-01 (v1.1.0 release packaged: `dist/ScreenMagnifier.exe` +
 
 ## Where the project stands
 
-**v1.1.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`). It ships the multi-monitor P0 fixes (`377a90f`) plus the v1.1.0 Tier-1 features (`995bed2`: B1 high-frequency hotkeys, B2 Follow Cursor / Lens mode with real GPU cursor overlay, B3 per-user launch at startup + start minimized to tray / `--minimized`).
+**v1.1.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`, published as GitHub Release `v1.1.0`). It ships the multi-monitor P0 fixes (`377a90f`) plus the v1.1.0 Tier-1 features (`995bed2`: B1 high-frequency hotkeys, B2 Follow Cursor / Lens mode with real GPU cursor overlay, B3 per-user launch at startup + start minimized to tray / `--minimized`). Next-iteration improvement directions (v1.1.x / v1.2.0) are tracked in [docs/ROADMAP.md](ROADMAP.md).
 
 ```
 package:    ./build.sh package      -> dist/ScreenMagnifier.exe + .zip
