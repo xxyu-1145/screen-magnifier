@@ -216,6 +216,9 @@ def seed_config(shape: str) -> dict:
     # window do not overlap.
     cfg["exclude_self_from_capture"] = False
     cfg["show_cursor"] = False
+    # Compare source pixels without intentional UI overlays. Border colours and
+    # on/off/frozen transitions are checked separately by verify_v121.py.
+    cfg["show_border"] = False
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return cfg
 

@@ -118,6 +118,15 @@ void TrayIcon::notify(const std::wstring& title, const std::wstring& text) const
     Shell_NotifyIconW(NIM_MODIFY, &balloon);
 }
 
+void TrayIcon::restore() {
+    if (!created_ || !visible_) return;
+    // Reuse the owned icon/tooltip. A duplicate TaskbarCreated must also be
+    // harmless when the shell still has the icon (e.g. a simulated broadcast).
+    if (Shell_NotifyIconW(NIM_ADD, &nid_) == FALSE) {
+        Shell_NotifyIconW(NIM_MODIFY, &nid_);
+    }
+}
+
 bool TrayIcon::handle_message(UINT message, WPARAM wparam, LPARAM lparam, unsigned& out_command) {
     out_command = 0;
 
@@ -137,6 +146,10 @@ bool TrayIcon::handle_message(UINT message, WPARAM wparam, LPARAM lparam, unsign
         }
         if (notify == WM_LBUTTONDBLCLK) {
             out_command = static_cast<unsigned>(CmdToggle);
+            return true;
+        }
+        if (notify == WM_LBUTTONUP || notify == NIN_SELECT || notify == NIN_KEYSELECT) {
+            out_command = static_cast<unsigned>(CmdSettings);
             return true;
         }
         return true;  // any other tray mouse message is still ours to consume

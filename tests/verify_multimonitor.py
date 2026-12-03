@@ -546,10 +546,10 @@ def mean_abs_diff(a, b) -> float:
     return total / max(n, 1)
 
 
-def make_pattern_window(x: int, y: int, w: int, h: int, colours: tuple[str, str, str, str], label: str, master=None):
+def make_pattern_window(x: int, y: int, w: int, h: int, colours: tuple[str, str, str, str], label: str):
     import tkinter as tk
 
-    win = tk.Tk() if master is None else tk.Toplevel(master)
+    win = tk.Tk()
     win.overrideredirect(True)
     win.geometry(f"{w}x{h}+{x}+{y}")
     win.attributes("-topmost", True)
@@ -681,12 +681,14 @@ def check_p0_3_cross_monitor_seam(primary: dict, mons: list[dict]) -> bool:
     win_x = max(seam_x + half_w + 40, pw[0] + (pw[2] - pw[0] - out_w) // 2)
     win_y = pw[1] + (pw[3] - pw[1] - out_h) // 2
 
-    # Two abutting per-monitor pattern windows keep crisp 1:1 pixels on mixed-DPI monitors.
+    # Independent Tk roots keep crisp per-monitor pixels. A shared Toplevel
+    # interpreter crashes in Tcl's child destroy after the mixed-DPI capture
+    # on this Python 3.14 installation; isolated roots pass the same scenario.
     p_left = make_pattern_window(
         seam_x - half_w, src_y, half_w, src_h, ("#e02020", "#ff8000", "#8020c0", "#20a0e0"), "L"
     )
     p_right = make_pattern_window(
-        seam_x, src_y, half_w, src_h, ("#20c020", "#f0d000", "#2040e0", "#e040a0"), "R", master=p_left
+        seam_x, src_y, half_w, src_h, ("#20c020", "#f0d000", "#2040e0", "#e040a0"), "R"
     )
     app = None
     try:
@@ -727,6 +729,10 @@ def check_p0_3_cross_monitor_seam(primary: dict, mons: list[dict]) -> bool:
     finally:
         quit_app(app)
         try:
+            p_right.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             p_left.destroy()
         except Exception:  # noqa: BLE001
             pass
@@ -734,6 +740,11 @@ def check_p0_3_cross_monitor_seam(primary: dict, mons: list[dict]) -> bool:
 
 def main() -> int:
     require_pixels = "--require-pixels" in sys.argv
+    backup = CONFIG.with_suffix(".json.multimon_bak")
+    if backup.exists():
+        print(f"ERROR: recover the previous run's config backup first: {backup}")
+        print("No test process was started and neither config file was changed.")
+        return 1
     mons = enum_monitors()
     vd = virtual_desktop()
     print("=" * 72)
@@ -754,7 +765,6 @@ def main() -> int:
     secondary = next((m for m in mons if not m["primary"]), mons[1])
 
     kill_leftovers()
-    backup = CONFIG.with_suffix(".json.multimon_bak")
     had_config = CONFIG.exists()
     if had_config:
         shutil.copy2(CONFIG, backup)

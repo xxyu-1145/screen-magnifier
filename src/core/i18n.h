@@ -132,6 +132,7 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(StatusFrozen, "已冻结", "Frozen")                                                  \
     X(CopiedToClipboard, "已复制放大画面 ", "Copied view ")                              \
     X(CopyNeedActive, "请先开启放大镜再复制画面", "Start magnifier before copying")      \
+    X(FreezeNeedActive, "请先开启放大镜再冻结画面", "Start magnifier before freezing")   \
     X(CopyFailed, "复制放大画面失败", "Failed to copy magnified view")                   \
     X(FreezeFailed, "冻结画面失败，捕获帧未就绪", "Failed to freeze frame: capture unavailable") \
     X(StatusOutput, "输出", "Output")                                                    \

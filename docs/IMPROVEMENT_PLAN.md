@@ -1,0 +1,307 @@
+# 屏幕放大镜改进计划（v1.2.0 之后）
+
+> **文档性质**：本文件是随修复与迭代持续更新的**活文档（Living Plan）**，供方案确认及后续在 Codex 中逐项推进使用。  
+> **当前状态**：`v1.2.1（P0-1～P0-5）已完成本地实现、实测、打包与 Git 提交（未线上发布）；D-1～D-3 方案已全部敲定，v1.3.0 开发方案就绪待 Codex 执行`（基线 `v1.2.0 / 19204ad`）  
+> **最后更新**：2026-12-03
+
+---
+
+## 更新规范（执行必读）
+
+- **状态标记约定**：
+  - `[ ]` 待办（未开始）
+  - `[~]` 进行中
+  - `[x]` 已完成（**必须**附改动文件、实测验证命令与结果）
+  - `[?]` 待确认设计决策
+  - `[-]` 暂缓 / 明确不做
+- **严禁假完成**：任何未在真实桌面或单测中实跑验证的项，不得标为 `[x]`；若处于隔离桌面（如 `exebox-...`）无法跑像素/光标验收，须显式注明“待活动桌面复测”。
+- **配置保护红线**：任何自动化验证脚本必须使用独立隔离的 `APPDATA` 目录，严禁在无保护状态下覆盖用户真实的 `%APPDATA%\Magnifier\config.json`。
+- **同步更新**：每完成一个条目，必须同步更新本文档的**进度总表**、对应**条目详情**及文末**更新日志**。
+
+---
+
+## 一、版本排期与进度总表
+
+| ID | 归属阶段 | 事项 | 状态 | 涉及核心文件 |
+|---|---|---|---|---|
+| `D-1` | 方案确认 | 浮窗随动模式下缩放倍率时的窗口尺寸策略（已拍板：同比例缩放 + 单屏工作区上限） | `[x]` | 见 `P1-0` |
+| `D-2` | 方案确认 | v1.3.0 设置窗减负布局形态（已拍板：常用主区 + 可折叠高级抽屉） | `[x]` | 见 `P1-1` |
+| `D-3` | 方案确认 | v1.3.0 放大窗滚轮缩放触发手势（已拍板：用户可自行设置） | `[x]` | 见 `P1-3` |
+| `P0-1` | **v1.2.1** | 修复矩形边框与冻结琥珀边框实际不可见（HLSL 真内描边） | `[x]` | `src/render/render_service.cpp` |
+| `P0-2` | **v1.2.1** | 修复拖拽放大窗边缘缩放双写 `SetWindowPos` 与比例锁冲突 | `[x]` | `src/app/overlay_window.cpp`, `src/app/app_host.cpp`, `src/core/magnification_controller.*` |
+| `P0-3` | **v1.2.1** | 关闭态（`Off`）置灰「冻结画面 / 复制画面」或统一反馈 | `[x]` | `src/app/control_window.cpp`, `src/app/app_host.cpp`, `src/core/i18n.h` |
+| `P0-4` | **v1.2.1** | 快捷键友好展示（替换 `OemPlus`/`OemMinus` 等枚举名） | `[x]` | `src/core/config.cpp`, `src/app/control_window.cpp` |
+| `P0-5` | **v1.2.1** | 托盘单击唤起设置、`TaskbarCreated` 自愈与单实例置前唤醒 | `[x]` | `src/platform/tray.*`, `src/app/main.cpp`, `src/app/app_host.cpp` |
+| `P1-0` | **v1.3.0 (2A)** | 浮窗随动按当前尺寸同比例缩放 + 单屏工作区比例上限（落地 `D-1`） | `[ ]` | `src/core/types.h`, `src/core/magnification_controller.*`, `src/app/app_host.*` |
+| `P1-3` | **v1.3.0 (2A)** | 放大窗直接操作闭环（可配置滚轮缩放 `D-3`、源区平移、右键菜单增强） | `[ ]` | `src/core/config.*`, `src/app/overlay_window.*`, `src/app/app_host.*`, `src/platform/tray.*` |
+| `P1-4` | **v1.3.0 (2A)** | 静止画面与冻结态按需渲染降频节能 | `[ ]` | `src/render/render_service.cpp` |
+| `P1-5` | **v1.3.0 (2A)** | 真正的高质量 Bicubic 着色器（替换 5 点微模糊） | `[ ]` | `src/render/render_service.cpp` |
+| `P1-1` | **v1.3.0 (2B)** | 设置窗信息架构重构：2 列常用主区 + 2 个可折叠高级抽屉（落地 `D-2`） | `[ ]` | `src/app/control_window.*`, `src/core/i18n.h/.cpp` |
+| `P1-2` | **v1.3.0 (2B)** | 行为说明与非侵入式提示（原生 Tooltip + 槽位预览 + 状态栏场景短提示） | `[ ]` | `src/app/control_window.*`, `src/app/app_host.cpp`, `src/core/i18n.h/.cpp` |
+| `B-1` | Backlog | 跟随键盘焦点 / 文本插入点（仅在转向低视力辅助时评估） | `[-]` | — |
+| `B-2` | Backlog | 按住临时放大（Hold-to-Peek） | `[-]` | — |
+| `B-3` | Backlog | 中心像素坐标与取色（HEX/RGB 一键复制） | `[-]` | — |
+| `B-4` | Backlog | 放大画面直接保存为 PNG（基于系统内置 WIC） | `[-]` | — |
+| `B-5` | Backlog | HDR 显示器色彩适配（`DuplicateOutput1` + 色调映射） | `[-]` | — |
+| `B-6` | Backlog | 色彩滤镜切换全局快捷键（追加索引 `24`） | `[-]` | — |
+
+---
+
+## 二、已拍板的设计决策（D-1 ～ D-3）
+
+### `[x]` D-1：浮窗随动（Floating Lens）缩放时的窗口尺寸策略
+- **最终决定**：**按当前浮窗尺寸同比例缩放，并施加单屏工作区比例上限**（归入 `P1-0` 实施）。
+- **历史上下文**：v1.2.0 保留了“固定窗跟随鼠标时缩放不改窗口尺寸”的 v1.1 约定，并修复了“浮窗随动下改倍率时窗口随倍率自动调整大小”；但原实现直接调用 `fit_output_to_selection(selection_->current())`，导致用户把浮窗手动调小（如 `400×300`）后再缩放时，窗口突然跳回 `selection_bounds × factor`（如 `1600×1200`）。
+- **落地细则**：
+  1. 维护浮窗逻辑基准 `(floating_ref_size_px, floating_ref_factor_q16)`，防止连续缩放四舍五入漂移或撞上限后降回倍率被永久压扁；
+  2. 进入浮窗随动或用户主动改窗口大小（拖边 / 大小滑块 / 宽高输入框 / `Ctrl+Alt+方向键` / 「适配选区」）时，刷新该基准；
+  3. 浮窗随动下改变倍率到 `new_factor` 时，用 `int64` 计算目标尺寸 `round(ref_size * new_factor / ref_factor)`；
+  4. 按光标所在显示器（回退主屏）`work_rect_px` 的 **`70%`** 作为单屏上限（下限不低于 `kMinOutputEdgePx = 120`）；若任一轴超限，按同一缩小系数**等比夹紧**，保持长宽比并留出光标避让空间；
+  5. 固定选区模式继续按 `fit_output_to_selection()`，固定窗跟随鼠标继续保持输出尺寸不变。
+
+### `[x]` D-2：v1.3.0 设置窗减负的界面形态
+- **最终决定**：**可折叠分区（常用主区默认展开 + 高级区与快捷键区默认折叠）**（归入 `P1-1` 实施）。
+- **落地细则**：
+  1. **常用主区（2 列，默认展开）**：
+     - 左列：`放大倍率`（滑块 + 4 预设按钮 + 带小标签的预设值输入框） + `选区形状`（4 形状 + 1–4 槽位 + 保存选区 + 圆角滑块）；
+     - 右列：`放大窗口`（宽高 + 应用 + 大小滑块 + 适配选区/保持比例 + 不透明度） + `交互`（立即穿透 + 跟随鼠标 + 浮窗随动 + 滚轮缩放策略 `D-3` + 边缘唤回）。
+     - 默认折叠态窗体自然尺寸从 3 列 `1315×990` 收敛为 2 列紧凑尺寸（约 `~880×700` @ 125% DPI），打开清爽且 1080p/高 DPI 下仍一屏容纳。
+  2. **2 个可折叠高级抽屉（默认收起，带 GDI+ 自绘展开/收起栏与状态摘要）**：
+     - **抽屉 1（固定控件 ID `kIdToggleAdvanced = 1250`）**：`▸ 高级设置（渲染、滤镜与启动）` — 展开后以 2 列并排显示「渲染与外观」卡 + 「启动与兼容」卡（含开机自启、启动即穿透、启动最小化、严格兼容模式）；折叠栏右侧可显示简短摘要（如 `自动 · 60fps · 正常`）。
+     - **抽屉 2（固定控件 ID `kIdToggleHotkeys = 1251`）**：`▸ 快捷键设置（24 项）` — 展开后以 2 列并排显示「显示与倍率（12 项）」+「窗口与选区（12 项）」，顶部附 1 行操作提示（`点击录键 · Esc 取消 · Backspace/Delete 清空`）。
+  3. **无闪烁与尺寸自适应策略（必守）**：
+     - 折叠收起时仅对抽屉内子控件 `ShowWindow(SW_HIDE)`，**绝不销毁控件句柄**，既有控件 ID（`1000..1400`）全部保留；
+     - 展开/收起时用 `WM_SETREDRAW FALSE` → 批量 `ShowWindow` + `MoveWindow` → `WM_SETREDRAW TRUE` + `RedrawWindow(..., RDW_INVALIDATE | RDW_ALLCHILDREN)`，严禁引入 `WS_EX_COMPOSITED`；
+     - 展开时自动将窗口高度平滑扩展至 `min(new_natural_h, work_h - 40)`（确保不越出工作区底部），超出部分交由既有 `WS_VSCROLL` 滚动；收起时回缩高度至对应 `natural_h` 并夹紧 `scroll_y`，不留大块空白。
+
+### `[x]` D-3：v1.3.0 放大窗滚轮缩放触发手势
+- **最终决定**：**用户可自行设置**（归入 `P1-3` 实施）。
+- **落地细则**：
+  1. `src/core/config.h` 新增枚举 `enum class WheelZoomMode { Direct = 0, CtrlOnly = 1, Disabled = 2 };`；
+  2. `AppConfig` 新增 `WheelZoomMode overlay_wheel_zoom{WheelZoomMode::Direct};`（默认 `Direct`：仅可操作态生效，穿透态直接透传底层应用不干扰滚动；JSON 键名 `"overlay_wheel_zoom"`，值 `"direct" | "ctrl" | "off"`，旧配置缺省平滑回退默认值）；
+  3. 设置窗「交互」卡片新增紧凑 3 段切换按钮：`滚轮缩放：[直接] [Ctrl+滚轮] [关闭]`（EN：`Wheel: [Direct] [Ctrl] [Off]`）；
+  4. `OverlayWindow` 处理 `WM_MOUSEWHEEL` 时维护高精度滚轮累加器（满 `WHEEL_DELTA = 120` 触发一步），按当前模式过滤修饰键并回调 `AppHost::step_factor(±1)`，自动遵循固定选区 / 固定窗跟随 / 浮窗随动 `D-1` 契约。
+
+---
+
+## 三、阶段一：v1.2.1（实测缺陷修复 + 速赢打磨）— 已本地验收
+
+### v1.2.1 执行记录（2026-12-03）
+
+- 范围：仅 P0-1～P0-5；三项设计决策独立保留，v1.3.0 与 Backlog 不在本轮实施。
+- 顺序：读源码/复现 → 增加真实行为回归 → 最小修复 → 单测/构建/打包/活动桌面验收 → 同步进度、状态与日志。
+- 环境实测：线程桌面 `Default`，光标 API 可用；虚拟桌面 `(-1600,-484)..(2560,2076)`。基线 `./build.sh test`：4051 checks passed。
+- 真实约束：单文件/系统 DLL、24 个既有热键索引不变、core 无 Windows 头、混合横竖多屏/负坐标、用户配置/剪贴板/光标必须恢复。主要约束点是几何存在两处计算与写入，须收敛为一次控制器提交，而不是给结果追加位置补偿。
+- 五问复用链：①平台原生能否完成？②本地已有实现能否复用？③已有依赖能否完成？④成熟公开实现能否直接采用？⑤若需自建，是否明显更优？逐项结论如下；命中后沿用现有模块，不新增组件或服务。
+
+| 条目 | 原生能力 / 本地复用 | 依赖 / 成熟实现调研 | 最终选择与理由 |
+|---|---|---|---|
+| P0-1 | 现有 HLSL mask 与边框参数 | D3D11 已在用；覆盖率与内缩遮罩复用同一形状计算 | 在现有着色器中补内描边，无 GUI/图像依赖 |
+| P0-2 | 现有边缘拖拽算法、MagnificationController、RecordingBus 单测 | Win32 SetWindowPos 已在用，无需第三方窗口组件 | 复用拖拽算法并集中到 core，保留对侧锚点与单次几何提交 |
+| P0-3 | Win32 EnableWindow、现有 sync 与 Notice/i18n | 无新增依赖需求 | 沿用按钮状态同步与现有提示路径 |
+| P0-4 | 现有键名表、parse_chord、describe_chord | 无新增依赖需求；配置仍为数值键码 | 符号作展示、旧名作解析别名；同时覆盖 Num+ 的分隔符歧义 |
+| P0-5 | Shell_NotifyIcon、TaskbarCreated、AllowSetForegroundWindow、WM_COMMAND | 查阅 Microsoft Learn notification-area 与 AllowSetForegroundWindow 官方文档 | 复用 TrayIcon、隐藏顶层 pump、CmdSettings 与 bring_to_front；无新 IPC 服务 |
+
+- 逐层根因：边框不可见 ← 颜色权重来自 `1-coverage` ← 矩形 coverage 恒 1 ← border px 未消费；拖边抖动/锚边移动 ← 两次不同 SetWindowPos ← overlay 拖拽后再次中心缩放 ← 几何归属重复；关闭态静默 ← 按钮未置灰且冻结分支早返 ← UI 与动作前置条件未统一；键名生硬/Num+ 歧义 ← 展示共用枚举名/以 + 分词 ← 展示名与解析别名缺少分层；图标丢失/重复启动无唤醒 ← 未处理 shell 重建/仅弹窗 ← 托盘与现有设置命令未连接。
+- 已先补 `tests/test_core.cpp` 标点/旧名/小键盘往返测试与 `tests/verify_v121.py` 实机回归；新增核心回归在旧代码上失败（251 / 5314），符合预期，该记录为修复前红灯结果；修复后结果见各条完成记录。
+
+参考：<https://learn.microsoft.com/en-us/windows/win32/shell/notification-area>；<https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-allowsetforegroundwindow>。Context7 本轮连接失败，改读官方页面。
+
+### `[x]` P0-1：修复矩形边框与冻结琥珀边框实际不可见
+- **完成记录（2026-12-03）**：修改 `src/render/render_service.cpp`，复用单一 `ShapeDistance` 驱动遮罩与内描边（椭圆使用边缘梯度近似距离），消费 DPI 缩放的 `shape_params.z`，不改采样 UV/旋转路径；`tests/verify_v121.py` 覆盖 4 形状蓝框/无框/冻结琥珀框/冻结关框及边框内侧源像素。
+- **实测**：`python tests/verify_v121.py --require-live-desktop` 通过、0 跳过；蓝框 `(46,158,255)`、琥珀框 `(245,158,36)`，关框恢复源色 `(64,128,96)`。`python tests/verify_visual.py` 5/5 通过，矩形与倍率保持比对误差 `0.00`；`python tests/verify_multimonitor.py --require-pixels` 0 失败/0 跳过，270° 副屏与跨屏左右/整体误差全部 `0.00`。
+- **验证脚本同步**：`verify_visual.py` 明确关闭边框后比较源像素；内描边本身由专项像素测试验证。`verify_multimonitor.py` 改用独立 Tk 根窗口，修复本机 Python 3.14 混合 DPI 子窗销毁访问冲突，并阻止覆盖上次崩溃遗留配置备份。
+
+### `[x]` P0-2：修复拖拽放大窗边缘缩放时双写 `SetWindowPos` 与比例锁冲突
+- **完成记录（2026-12-03）**：修改 `src/core/magnification_controller.h/.cpp`、`src/app/overlay_window.h/.cpp`、`src/app/app_host.cpp`；把既有拖边几何收敛为 core 的 `resize_output_rect()`，由 `set_output_rect()` 一次提交、窗口层只转发拖拽；`apply_geometry()` 对相同矩形不再写入。对侧边/角固定，锁比例时宽高成对夹紧，`Ctrl` 临时反转配置。浮窗从实际放大窗矩形开始拖拽，保留固定窗口位置。
+- **实测**：`./build.sh test` 5965 项全过，含 8 手柄 × 比例开/关的锚点、收缩/增长、最小尺寸、边界与负坐标。`python tests/verify_v121.py --require-live-desktop` 验证右边/右下角无锚点漂移、Ctrl 双向反转、冻结浮窗拖边及退出浮窗恢复固定位置，0 失败/0 跳过。
+
+### `[x]` P0-3：关闭态（`Off`）下「冻结画面 / 复制画面」按钮状态一致
+- **完成记录（2026-12-03）**：修改 `src/app/control_window.cpp`、`src/app/app_host.cpp`、`src/core/i18n.h`；复用 `sync()/EnableWindow`、自绘调色板的 `text_muted` 与 Notice，中英文关闭态按钮禁用并灰显，冻结热键/托盘路径显示先开启提示。隐藏设置窗继续延迟 UI 同步，显示时立即刷新。
+- **实测**：`python tests/verify_v121.py --require-live-desktop` 检查开/关启用状态、中英文布局及灰显截图：关闭态两按钮深色文字像素 `[0,0]`、开启态 `[136,150]`。`python tests/verify_v120.py --require-live-desktop` 的关闭态复制断言改走热键，保留提示覆盖。
+
+### `[x]` P0-4：快捷键友好展示（替换 `OemPlus` / `OemMinus` 等内部键名）
+- **完成记录（2026-12-03）**：修改 `src/core/config.cpp`，主键盘使用 `= - , . / ; [ ] \ ' ` 等符号，保留所有 `Oem*` 别名；另修复 `Num+` 被 `+` 分词误读的问题。`config.json` 继续保存数值键码，既有 24 动作索引未变。
+- **实测**：`./build.sh test` 5965 项全过；新增 13 组标点/小键盘键 × 16 修饰键组合，覆盖旧名、新符号、展示回读及 `Ctrl+Alt++` 兼容。`python tests/verify_v121.py --require-live-desktop` 实际录入 `Ctrl+= / - / , / / / [ / \ / Num+` 均即时显示正确，ZH/EN 无裁切/重叠；默认放大显示 `Ctrl+Alt+=`。
+
+### `[x]` P0-5：托盘原生交互、Explorer 重启自愈与单实例唤醒
+- **完成记录（2026-12-03）**：修改 `src/platform/tray.h/.cpp`、`src/app/main.cpp`、`src/app/app_host.cpp`；单击/键盘选择复用 `CmdSettings`，双击仍切换放大镜。pump 处理 `TaskbarCreated` 并复用持有的图标重新注册；第二实例用既有 `WM_COMMAND` 和 `AllowSetForegroundWindow` 唤醒原设置窗后退出 0，`--minimized` 重启保持静默。
+- **实测**：`python tests/verify_v121.py --require-live-desktop` 验证单击唤醒、双击显隐、第二次启动退出 0 且设置窗置前、重复 `--minimized` 静默；从 shell 移除本测试图标后模拟发送 `TaskbarCreated`，通过 `Shell_NotifyIconGetRect` 确认重新注册，重复广播也正常。未实际重启用户的 Explorer 进程。
+
+---
+
+## 四、阶段二：v1.3.0（已定稿开发方案）
+
+> **推荐执行顺序**：先完成 **阶段 2A（`P1-0 → P1-3 → P1-4 → P1-5`）** 再收口 **阶段 2B（`P1-1 → P1-2`）**。  
+> 原因：先落地核心行为、滚轮缩放配置项、按需节能与 Bicubic 着色器，可保持既有 UI 脚本全程绿灯验证；最后一次性在 `P1-1` 中完成带全部最终控件的折叠布局重构并统一更新 UI 验收脚本，避免重构两次 `control_window.cpp`。  
+> **前置动作建议**：在启动 v1.3.0 前，建议先提交当前的 v1.2.1 改动（单独 commit），保留清晰的回滚基线。
+
+### 阶段 2A：核心交互、渲染画质与节能
+
+#### `[ ]` P1-0：浮窗随动同比例缩放与单屏工作区上限（落实 `D-1`）
+- **实现要点**：
+  - 在 `src/core/types.h`（或 `src/core/magnification_controller.h/.cpp`）新增纯函数：
+    `SizePx scale_floating_lens_size(SizePx ref_size_px, Q16 ref_factor_q16, Q16 new_factor_q16, SizePx max_work_size_px, int max_ratio_pct = 70) noexcept;`
+  - 使用 `int64` 四舍五入计算 `wanted_w / wanted_h`，超限时对宽高同系数等比缩小至 `<= work * max_ratio_pct / 100`（并确保下限 `>= kMinOutputEdgePx`、上限 `<= work_size`）。
+  - 在 `AppHost` 中维护 `floating_ref_size_px_` 与 `floating_ref_factor_q16_`：
+    - 进入浮窗随动、拖边改大小、大小滑块、输入宽高、`Ctrl+Alt+方向键`、点击「适配选区」时更新基准；
+    - 浮窗随动下 `set_factor()` / `step_factor()` / `Preset1..4` 改用该纯函数计算目标浮窗尺寸（不再调用 `fit_output_to_selection()`），且不修改固定选区或固定窗口坐标；
+    - 退出浮窗随动时清除临时基准，恢复固定窗口位置不变。
+- **对既有测试的影响**：
+  - 需同步更新 `tests/verify_v120.py` 中旧的 `400×300 → 1600×1200` 浮窗缩放断言，改为验证 `400×300 @ 4× → 500×375 @ 5× → 400×300 @ 4×`。
+- **验收标准**：
+  - `tests/test_core.cpp` 覆盖同比例放大/缩小往返零漂移、超单屏 `70%` 工作区上限等比夹紧、降回倍率无损恢复、最小 `120px` 下限保护与负坐标多屏工作区选择。
+  - `tests/verify_v130.py` 实机验证手动调小浮窗后连续缩放（含触及上限与回降）与固定窗跟随鼠标仍保尺寸不变。
+
+#### `[ ]` P1-3：放大窗直接操作闭环（含 `D-3` 可配置滚轮缩放 + 源区平移 + 右键菜单增强）
+- **1. 可配置滚轮缩放（`D-3`）**：
+  - `src/core/config.h/.cpp` 新增 `WheelZoomMode { Direct, CtrlOnly, Disabled }` 及字段 `overlay_wheel_zoom`（默认 `Direct`），JSON 键 `"overlay_wheel_zoom"`（`"direct" | "ctrl" | "off"`），补齐 `validate()` / `from_json()` / `to_json()` 与核心单测。
+  - `src/app/overlay_window.h/.cpp` 新增 `on_wheel_zoom(int steps)` 回调；在 `WM_MOUSEWHEEL` 中仅于非穿透、非拖拽态处理，使用 `wheel_delta_accum_` 累积（满 `±WHEEL_DELTA` 发一步，兼容高精度触控板），交由 `AppHost` 按 `config_.overlay_wheel_zoom` 与 `VK_CONTROL` 状态判定是否执行 `step_factor(steps)`。
+  - `src/app/control_window.cpp` 在「交互」卡增加 `滚轮缩放：[直接] [Ctrl+滚轮] [关闭]` 控件（在 2A 先就地接入或占位，2B 纳入新布局）。
+- **2. 采样源微调平移**：
+  - 可操作态下按住 **`Shift + 左键拖动`**（以及当 `VK_MBUTTON` 未被绑定为快捷键时的**中键拖动**）平移采样源区域，不移动放大窗本身：
+    - 位移换算：桌面位移 `src_delta = -drag_delta / factor_q16`（使用定点数精确换算，拖动手感如“抓取画面”）；
+    - 固定选区模式：平移 `SelectionController` 选区（边界夹紧至物理显示器，不脱离屏幕空洞），松手后持久化；
+    - 冻结态（无论固定选区或跟随鼠标）：在已深拷贝的整屏冻结纹理范围内维护临时平移偏移 `frozen_pan_offset_px_`（解冻或关闭放大镜时清零，无损恢复原选区）。
+- **3. 放大窗右键菜单增强（`src/platform/tray.cpp` + `src/app/app_host.cpp`）**：
+  - 在现有 6 项基础上新增：
+    - `框选区域…`（复用 `CmdPickRegion`）
+    - `浮窗随动`（勾选态，仅跟随鼠标开启时可用或勾选即同步开启跟随鼠标）
+    - 二级子菜单 `倍率预设`（动态显示当前 4 组预设值，选中即跳转）
+    - 二级子菜单 `色彩滤镜`（`正常 / 反色 / 灰阶高对比`，带单选勾选）
+  - 穿透态继续不拦截右键。
+- **验收标准**：
+  - 核心单测覆盖 `WheelZoomMode` 持久化往返、高精度滚轮步进累加、源区平移定点换算与空洞夹紧。
+  - 实机测试验证三种滚轮模式（直滚 / Ctrl+滚轮 / 关闭）、穿透态透传、`Shift+左键拖动` 固定选区与冻结态漫游、以及右键新增菜单项与子菜单命令。
+
+#### `[ ]` P1-4：静止画面与冻结态按需渲染降频节能
+- **背景与数据依据**：v1.2.1 实测 `measure_perf.py` 运行态单核 CPU 在 `6.56% ~ 10.31%` 波动（逼近 10% 预算门禁），主要原因是 [src/render/render_service.cpp](file:///d:/claude%20code/magnifier/src/render/render_service.cpp#L1838-L1938) 在冻结态或静态桌面无任何变化时仍按 `target_fps`（高刷屏可达 `165–180 fps`）空转执行 `render_frame()` + `Present()`。
+- **实现要点**：
+  - 在 `RenderService::Impl` 中引入 `bool frame_dirty{true}`，以下任一条件置脏：
+    1. 任一输出捕获到新 `texture_token`；
+    2. `mailbox` 收到新 `RenderSnapshot`（含选区/倍率/状态/平移变化）；
+    3. 窗口客户区尺寸变化或刚完成设备重建；
+    4. `show_cursor` 开启且实时光标位置 / `HCURSOR` / 显示状态相对上一帧发生变化（冻结态不追踪实时光标）；
+    5. 渲染参数变化（`show_border`、`opacity_pct`、`color_filter`、`show_crosshair`、`scale_filter`、`show_cursor`、`scale_cursor`、`frozen`）；
+    6. 存在待处理的剪贴板复制请求；
+    7. 首次进入非 `Off` 状态或尚需 `reassert_affinity`。
+  - 当 `!frame_dirty` 时跳过 `render_frame()` 与 `Present()`，改用轻量休眠（冻结态 `20ms`，实时静态态 `min(frame_budget, 16ms)`），保证鼠标/热键/桌面一动立刻在 1 帧内响应。
+  - 兼顾既有验收脚本：检查 `tests/verify_stress.py`、`tests/verify_runtime.py`、`tests/measure_perf.py` 对 `frames_presented` / `present_fps` 的断言，确保在静态桌面下不会把“按需节能跳过重复帧”误判为“渲染卡死”（例如测试场景有窗口移动/闪烁或断言 `stage >= StageRendered` / 有内容变化时帧数递增）。
+- **验收标准**：
+  - `python tests/measure_perf.py` 实测静态桌面与冻结态 CPU 占用稳定显著下降（留出充足 10% 门禁余量），同时动态窗口拖动/跟随鼠标保持满帧顺滑。
+
+#### `[ ]` P1-5：真正的高质量 Bicubic 采样着色器
+- **实现要点**：
+  - 替换 [src/render/render_service.cpp](file:///d:/claude%20code/magnifier/src/render/render_service.cpp#L158-L167) 的 5 点 `SampleSmoothed`，在 HLSL 中实现标准 **4×4 Catmull-Rom（或 9-tap 硬件双线性优化 Bicubic）** 采样函数：
+    - 使用 `g_source.GetDimensions(tex_w, tex_h)` 获取真实源纹理尺寸，避免手传额外常量；
+    - 坐标边界严格 `clamp` 在 `[0.5 / tex_size, 1.0 - 0.5 / tex_size]`，防止跨屏接缝或 `90° / 270°` 旋转屏边缘采样越界产生黑线；
+    - 保持与 `Auto`（整数倍 Point、小数倍 Bilinear）、`Point`、`Bilinear` 的原有路径不变。
+- **验收标准**：
+  - 实机测试 4× / 8× 放大文字与高频图案，确认 Bicubic 边缘清晰且无伪影/振铃溢色；
+  - 验证 `gpu_frame_ms` 远低于 `8.0 ms` 自动降级阈值；
+  - 验证 `verify_multimonitor.py --require-pixels`（270° 副屏 + 跨屏接缝）在 Bicubic 模式下无黑缝/越界。
+
+---
+
+### 阶段 2B：设置窗折叠减负与非侵入式提示
+
+#### `[ ]` P1-1：设置窗信息架构重构 —— 2 列常用主区 + 2 个可折叠高级抽屉（落实 `D-2`）
+- **布局设计**：
+  - **顶部栏**：标题 + 「恢复默认」+ 「中文 / English」不变。
+  - **常用主区（2 列，始终展开）**：
+    - 列 0：`放大倍率`（滑块 + 4 预设按钮 + 带小标签「预设倍率」的 4 个编辑框） + `选区形状`（4 形状 + 1–4 槽位 + 「保存选区」+ 圆角滑块）；
+    - 列 1：`放大窗口`（宽/高 + 「应用」+ 大小滑块 + 「适配选区」/「保持比例」+ 不透明度滑块） + `交互`（立即穿透 + 跟随鼠标 + 浮窗随动 + 滚轮缩放 3 段按钮 `D-3` + 边缘唤回）。
+  - **折叠栏 1（`kIdToggleAdvanced = 1250`，跨 2 列，默认收起）**：
+    - 标题：`▸ 高级设置（渲染、滤镜与启动）`（展开后 `▾`），右侧带当前配置灰字摘要（例如 `自动 · 60fps · 正常`）。
+    - 展开内容（2 列并排）：
+      - 左卡 `渲染与外观`：缩放算法、帧率档位、色彩滤镜、捕获排除自身、显示边框、显示指针/放大指针、中心准星；
+      - 右卡 `启动与兼容`：开机自启、启动即鼠标穿透、启动时最小化到托盘、严格兼容模式。
+  - **折叠栏 2（`kIdToggleHotkeys = 1251`，跨 2 列，默认收起）**：
+    - 标题：`▸ 快捷键设置（24 项）`（展开后 `▾`），右侧带提示摘要（`点击录键 · Backspace 清空`）。
+    - 展开内容（2 列并排）：`显示与倍率（12 项）` + `窗口与选区（12 项）`。
+  - **底部常驻区**：状态栏 + 操作栏（`框选区域…`、`开启/关闭放大`、`冻结画面`、`复制画面`、`退出`；评估移除冗余的「保存设置」按钮或确认既有脚本依赖后同步清理）。
+- **关键工程要求**：
+  - 折叠区收起时仅 `ShowWindow(SW_HIDE)`，绝不销毁子控件句柄；保留既有所有控件 ID。
+  - 展开/收起切换时使用 `WM_SETREDRAW` 成批刷新，窗口高度按 `min(natural_h, work_h - 40)` 自动扩展/回缩且不越出工作区底部；超长时启用现有横竖双向滚动条。
+  - 中英文双语零裁切、零重叠；更新 `docs/settings.png` 展示默认紧凑折叠态（可酌情附说明）。
+- **对既有测试的影响**：
+  - 同步更新 `tests/verify_features.py`、`tests/verify_v110.py`、`tests/verify_v120.py`、`tests/verify_v121.py`：在操作高级设置或快捷键控件前，先通过 `kIdToggleAdvanced` / `kIdToggleHotkeys` 展开对应折叠区；并新增折叠/展开、高度回缩、隐藏控件不可误点与中英切换零像素偏差的专项测试。
+
+#### `[ ]` P1-2：模式行为说明与非侵入式提示
+- **实现要点**：
+  - 在 `ControlWindow` 复用系统原生 `TOOLTIPS_CLASSW`（单 Tooltip 句柄挂载到需要解释的子控件，零第三方库）：
+    - 「跟随鼠标模式」：说明采样中心随光标移动，退出后无损恢复固定选区；
+    - 「浮窗随动」：说明放大窗口贴近光标自动避让屏幕边缘，缩放按当前浮窗同比例调整，穿透态停靠屏幕边缘可唤回；
+    - 「滚轮缩放」：说明仅可操作态生效，穿透态直接透传底层应用；
+    - 「边缘唤回」：说明穿透态停靠边界达设定毫秒数即亮框唤回交互；
+    - 「选区槽位 1–4」：按最新 `config_.selection_slots[i]` 动态更新提示文本（例如 `槽位 1：320×240 @(1120, 570) · 矩形`）；
+    - 「倍率预设输入框」：说明修改对应按钮及 `Ctrl+Alt+1..4` 跳转倍率。
+  - 状态栏场景化短提示：
+    - 穿透态直接拼入操作提示（如 `鼠标穿透中（停靠边缘唤回或按 Ctrl+Alt+P）`，快捷键动态取当前绑定文本）；
+    - 冻结态提示 `画面已冻结（Shift+拖动可浏览周边，拖动/缩放仍可用）`。
+- **验收标准**：
+  - 中英文双语词表补齐，切换语言后所有 Tooltip 文本与状态栏短提示即时更新，无残留旧语言字符。
+
+---
+
+## 五、暂缓与观察项（Backlog，暂不排入近期版本）
+
+| ID | 事项 | 暂缓理由与重启触发条件 |
+|---|---|---|
+| `B-1` | 跟随键盘焦点 / 文本插入点 | Windows 系统自带放大镜已内置且具备 UIAccess 权限；跨浏览器/Electron 需引入 `IUIAutomation` 跨进程 COM 监听，易引入卡顿、高开销与提权窗口受限。**仅在明确转向“低视力日常辅具”定位时再启动。** |
+| `B-2` | 按住临时放大（Hold-to-Peek） | 适合游戏/快速瞥视场景，可作为独立可选热键行为；待 v1.3.0 核心体验打磨后再按需评估。 |
+| `B-3` | 中心像素坐标与取色（HEX/RGB） | 偏向设计师/前端人群；如需加入应默认关闭，仅在准星或冻结态可选开启，避免干扰普通用户。 |
+| `B-4` | 直接保存为 PNG 文件 | 可用系统自带 WIC（`windowscodecs.dll`）零依赖实现；当前剪贴板 `CF_DIB` 已覆盖主要场景，按用户反馈决定是否补齐。 |
+| `B-5` | HDR 显示器色彩适配 | 当前 `DuplicateOutput` 固定 `B8G8R8A8_UNORM`，HDR 下可能发灰/过曝；需评估 `DuplicateOutput1`（FP16）+ 轻量色调映射及真机 HDR 验证环境。 |
+| `B-6` | 色彩滤镜切换快捷键 | 若无障碍阅读用户有高频一键切换需求，可严格追加至 `HotkeyAction` 末尾（索引 `24`，默认 `Unbound`）。 |
+
+---
+
+## 六、必守工程红线与通用验收门禁
+
+后续在 Codex 中推进任何改动时，必须遵守以下约束（与 `CLAUDE.md`、`docs/ROADMAP.md` 一致）：
+
+1. **轻量与零依赖红线**：保持 ~1.4–1.6 MB 单文件便携、仅依赖 Windows 10/11 系统 DLL、不引入第三方 GUI/图像库、空闲工作集与 CPU 维持低预算。
+2. **快捷键索引兼容**：既有 `HotkeyAction` `0..23` 枚举值不可重排；任何新增动作只能追加在 `CopyMagnified = 23` 之后。
+3. **生命周期与线程安全**：拓扑变更重建必须先 `render_->request_stop()` + `join()` 再 `captures_->rebuild()`；`~RenderService()` 严禁回调 `cfg.captures`。
+4. **渲染与 UI 红线**：设置窗严禁加回 `WS_EX_COMPOSITED`；隐藏设置窗时不触发高频 UI 刷新；所有新渲染逻辑必须兼容非对称多屏负坐标与 `GpuFrame::rotation`（`0° / 90° / 270°`）。
+5. **隔离配置测试红线**：所有端到端 Python 验收脚本须以隔离 `APPDATA` 运行，严禁破坏用户真实配置。
+6. **标准验证命令**：
+   ```bash
+   ./build.sh test
+   ./build.sh release
+   ./build.sh package
+   python tools/check_resources.py dist/ScreenMagnifier.exe
+   python tests/verify_package.py
+   python tests/verify_features.py
+   python tests/verify_visual.py
+   python tests/verify_multimonitor.py --require-pixels
+   python tests/verify_v110.py --require-live-cursor
+   python tests/verify_v120.py --require-live-desktop
+   python tests/verify_v121.py --require-live-desktop
+   python tests/verify_v130.py --require-live-desktop   # v1.3.0 新增专项回归
+   python tests/measure_perf.py
+   ```
+   *(若某轮改动涉及分辨率/旋转路径，按需补跑 `verify_resolutions.py`、`verify_rotation.py`、`verify_stress.py`。)*
+
+---
+
+## 七、验证记录与已知边界（v1.2.1，2026-12-03）
+
+- 活动桌面：`Default`；主屏 `2560×1440 / 125% / 0°`，副屏 `1600×2560 / 150% / 270°`，副屏原点 `(-1600,-484)`。本轮没有切换分辨率/方向，90°/180° 不属于本轮实测范围。
+- 构建：`./build.sh test` 5965 checks passed；`./build.sh release`、`./build.sh package` 成功。本地 EXE `1,422,848` 字节；ZIP `ScreenMagnifier-1.2.1.zip`，资源为 7 档图标 + 1 清单；分发包 14 个真实导入均来自 Windows 系统。
+- 验收通过：`tools/check_resources.py dist/ScreenMagnifier.exe`、`verify_package.py`、`verify_features.py`、`verify_visual.py`（5/5）、`verify_multimonitor.py --require-pixels`（0 失败/0 跳过）、`verify_v110.py --require-live-cursor`、`verify_v120.py --require-live-desktop`、`verify_v121.py --require-live-desktop`（59 项全过）、`verify_stress.py`（15 次开关 + 拓扑广播）、`verify_picker.py`、`verify_runtime.py`（22/22）。原始命令日志留在 `build/v121-validation/`。
+- 性能：`python tests/measure_perf.py` 使用独立测试配置实测：空闲工作集 `48.2 MB` / CPU `0.00%` 单核；运行 `82.7 MB` / `6.56%` 单核、`56 fps`；关闭后 `3.0 MB`。首轮运行态 `10.31%` 未过 10% 门槛、对照复测旧版 `9.06%`/新版接近 `10%`；保留首轮与对照日志，明确 CPU 存在采样波动，本轮不宣称节能优化（该项优化已排入 v1.3.0 `P1-4`）。
+- 验证中修复的脚本问题：边框原先不可见，旧视觉脚本默认开启边框比源图；本轮明确关闭视觉叠加后误差回到 `0.00`。跨屏 Tk 子窗口销毁曾导致 Python 访问冲突，独立根窗口后完整多屏脚本退出 0。
+- **配置恢复事故（未解决）**：早期多屏脚本原生崩溃绕过 `finally`，随后重跑覆盖了遗留备份，导致 `%APPDATA%\Magnifier\config.json` 被测试配置替换（含选区 `[-140,590,140,790]`，输出 `560×400`，倍率 `2×`）。任务开始时配置未能找回，不能声称已恢复用户原配置。当前状态副本存于 `build/v121-validation/config-before-isolated-runs.json`；后续测试已改用独立 `APPDATA`，并验证实际配置逐字节未再变化。脚本现在在发现 `.json.multimon_bak` 时拒绝开始，防止再次覆盖恢复证据。
+- `docs/settings.png` 更新为本次界面：友好热键与关闭态按钮；保留 3 列布局。已本地提交 Git，未上传或发布线上分发包。
+
+---
+
+## 八、更新日志
+
+| 日期 | 版本/条目 | 变更摘要 | 验证结果 |
+|---|---|---|---|
+| 2026-12-03 | 初稿建立 | 汇总 v1.2.0 源码审查与产品评审意见，拆分为 v1.2.1 / v1.3.0 / Backlog，并列出 3 项待确认设计决策（`D-1`~`D-3`）。 | 仅文档创建，未改动代码 |
+| 2026-12-03 | v1.2.1 / P0-1～P0-5 | 修复四形状内描边、单真源拖边与 Ctrl 比例反转、关闭态按钮禁用灰显与提示、标点/Num+ 解析、托盘与单实例；同步截图、包版本、文档与脚本。 | 5965 核心检查与上表活动双屏验收通过；性能波动与配置恢复事故如实记录；本地分发包完成、未线上发布 |
+| 2026-12-03 | D-1～D-3 定稿 & v1.3.0 方案敲定 | 写入 D-1（浮窗同比例缩放 + 70% 单屏工作区上限）、D-2（2 列常用主区 + 2 个可折叠抽屉）、D-3（可配置滚轮缩放三档）；拆定 v1.3.0 执行顺序为 2A（核心/渲染）→ 2B（折叠 UI/提示），修复 P0-5 记录排版错位。 | 文档定稿，未改动代码 |

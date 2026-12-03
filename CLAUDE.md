@@ -11,7 +11,7 @@ predates C++20 and ships no `windows.h`. Build with the clang bundled in the `zi
 ```bash
 ./build.sh package      # dist/ScreenMagnifier.exe + the .zip  (the shippable artifacts)
 ./build.sh release      # build/magnifier.exe
-./build.sh test         # 4051 core unit checks
+./build.sh test         # 5965 core unit checks
 ./build.sh console      # same as release, keeps a console attached
 ```
 
@@ -19,6 +19,7 @@ Acceptance harnesses, each of which launches the real executable:
 
 ```bash
 python tests/verify_v120.py       # v1.2.0 features (--require-live-desktop on active desktop)
+python tests/verify_v121.py --require-live-desktop # v1.2.1 border/drag/buttons/hotkeys/tray/single-instance regressions
 python tests/verify_v110.py       # v1.1.0 hotkeys, follow cursor, autostart (--require-live-cursor)
 python tests/verify_multimonitor.py # asymmetric multi-monitor (--require-pixels)
 python tests/verify_package.py    # the shipped .zip: unpack it, run it, magnify something

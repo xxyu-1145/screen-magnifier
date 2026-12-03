@@ -1,5 +1,7 @@
 # 改进方向与路线图（v1.1.0 → v1.2.0）
 
+后续 v1.2.1 / v1.3.0 的逐项进度与验收见 [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md)。本文件保留 v1.2.0 的历史记录。
+
 _当前状态：`v1.2.0` 全部 P0 / P1 / P2、审查加固与固定窗跟随缩放/浮窗边缘唤回修复已完成；4051 项核心检查、release/package 构建、资源检查、打包验收以及活动双屏桌面 `verify_v110 --require-live-cursor`、`verify_v120 --require-live-desktop`、`verify_features` 均全部通过且无跳过。_
 
 本路线图围绕“轻量、零依赖、低开销的 Windows 实时放大工具”定位，聚焦消除现有小断点与高/中优先级实用增强，避免功能膨胀。
@@ -61,7 +63,7 @@ _当前状态：`v1.2.0` 全部 P0 / P1 / P2、审查加固与固定窗跟随缩
 
 ## 五、推进约束（必守红线）
 
-1. **快捷键索引兼容**：任何新增 `HotkeyAction` 必须严格追加在当前 `ToggleFollowCursor = 21` 之后、`Count` 之前，不得破坏既有测试脚本对 `0..21` 的索引约定。
+1. **快捷键索引兼容**：v1.2.0 已追加 `ToggleFreeze = 22`、`CopyMagnified = 23`；任何新增 `HotkeyAction` 必须严格追加在 `CopyMagnified = 23` 之后、`Count` 之前，不得重排既有 `0..23`。
 2. **生命周期与线程安全**：拓扑重建先 `render_->request_stop()` + `join()` 再 `captures_->rebuild()`；`~RenderService()` 严禁回调 `cfg.captures`。
 3. **性能与 UI 红线**：设置窗严禁加回 `WS_EX_COMPOSITED`；隐藏设置窗不触发高频刷新；设置窗外框高度在 `2560×1380`（125% DPI）工作区须保持 `≤ 3/4` 高度（`≤ 1035px`）且中英文均零裁切、零重叠（如需新增多控件，注意同步评估分组/分页或紧凑排布）。
 4. **多屏与旋转兼容**：新增所有渲染效果与浮窗逻辑均须兼容非对称多屏负坐标与 `GpuFrame::rotation`（`0° / 90° / 270°`），并确保 `verify_visual.py` / `verify_multimonitor.py` 像素比对脚本不受新默认视觉叠加干扰。

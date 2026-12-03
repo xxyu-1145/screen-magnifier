@@ -4,9 +4,9 @@
 
 默认中文界面，内置一键中英文切换。基于 C++20、Win32、D3D11、DXGI Desktop Duplication 与 DirectComposition 构建，零第三方运行库依赖、免安装、单文件绿色便携（仅在用户主动勾选「开机自启」时写入当前用户级 `HKCU\...\Run` 启动项）。
 
-![v1.2.0 设置窗口界面](docs/settings.png)
+![v1.2.1 设置窗口界面](docs/settings.png)
 
-*v1.2.0 设置窗口：3 列 8 卡片布局，集成倍率预设、圆角调节、不透明度、帧率档位、阅读滤镜、浮窗随动、画面冻结与复制，以及全部 24 项可自定义快捷键。*
+*v1.2.1 设置窗口：3 列 8 卡片布局，集成倍率预设、圆角调节、不透明度、帧率档位、阅读滤镜、浮窗随动、画面冻结与复制，以及全部 24 项可自定义快捷键。*
 
 ![340×220 选区 3 倍实时放大效果](docs/magnifier.png)
 
@@ -34,6 +34,7 @@
 - **4 组常用选区与 4 组倍率预设**：框选一次即可存入槽位 1–4，点击按钮或按 `Ctrl+Alt+Shift+1..4` 秒切；4 组倍率预设支持直接输入自定义数值并用 `Ctrl+Alt+1..4` 跳转。
 - **非对称多屏与旋转屏幕适配**：完整支持负坐标虚拟桌面与混合横竖屏旋转（`0° / 90° / 270°`），按显示器独立探测 DXGI / GDI 并在采集失败时透出输出编号与原因，内置空洞防滞留吸附。
 - **开机自启、启动即穿透与静默托盘启动**：提供用户级「开机自启」、「启动即鼠标穿透」、「启动时最小化到托盘」以及 `--minimized` 命令行参数；设置窗隐藏时空闲 CPU 接近 `0%`。
+- **托盘唤醒与恢复**：单击托盘图标打开设置、双击切换放大镜显隐；重复启动将已有设置窗置前，`--minimized` 保持静默；资源管理器重建任务栏时自动补回托盘图标。
 - **中英双语与窄屏/高 DPI 滚动**：标题栏一键切换中英文即时全局生效；窗口尺寸小于自然宽度或高度时自动启用横竖双向滚动条，保证窄屏与高 DPI 下所有控件完整可达。
 
 ---
@@ -42,7 +43,7 @@
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases) 下载 `ScreenMagnifier-1.2.0.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
+前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases) 下载页面所列版本的便携 ZIP，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。当前源码构建的本地包版本为 `1.2.1`，线上发布状态以 Releases 页面为准。
 
 ### 从源码运行
 
@@ -67,7 +68,7 @@
 | `Ctrl+Alt+F` | 切换跟随鼠标模式 |
 | `Ctrl+Alt+G` | 呼出全屏选区框选 |
 | `Ctrl+Alt+S` | 轮换选区形状（矩形 → 圆形 → 椭圆 → 圆角矩形） |
-| `Ctrl+Alt++` / `Ctrl+Alt+-` | 按阶梯放大 / 缩小（1 / 1.25 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 / 10×） |
+| `Ctrl+Alt+=` / `Ctrl+Alt+-` | 主键盘 `+/=` 键 / `-` 键：按阶梯放大 / 缩小（1 / 1.25 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 / 10×） |
 | `Ctrl+Alt+1..4` | 跳转到倍率预设 1–4（默认 2× / 4× / 8× / 10×，可编辑） |
 | `Ctrl+Alt+Shift+1..4` | 切换到已保存选区槽位 1–4 |
 | `Ctrl+Alt+方向键` | 以窗口中心为锚点，每次 40 px 调整放大窗口宽高 |
@@ -90,7 +91,8 @@
 - **鼠标穿透与唤回**：按 `Ctrl+Alt+P` 开启穿透后，点击和拖动直接落到底层窗口。再按 `Ctrl+Alt+P` 或在放大窗边缘停留 0.5 秒（浮窗随动模式下停在当前屏幕工作区边缘 0.5 秒）即可亮框唤回交互，点击亮框即恢复可操作态。
 - **调整窗口大小与保持比例**：拖动边缘、按 `Ctrl+Alt+方向键`、拖动大小滑块或输入精确像素宽高均以窗口中心为锚点缩放（范围 `120×120` 至当前桌面尺寸）；勾选「保持比例」时宽高联动，「适配选区」可将窗口恢复为当前倍率下正好容纳选区的尺寸。
 - **保存与切换选区**：选区形状下方 `1–4` 为四个记忆槽位，点击「保存选区」会将当前区域存入当前高亮槽位并在状态栏提示确认。
-- **冻结画面与复制**：放大开启时点击底栏「冻结画面」/「复制画面」（或通过右键菜单、托盘菜单、自定义快捷键）即可定格当前画面或复制 32 位位图到剪贴板。
+- **冻结画面与复制**：放大开启时点击底栏「冻结画面」/「复制画面」（或通过右键菜单、托盘菜单、自定义快捷键）即可定格当前画面或复制 32 位位图到剪贴板；关闭放大时两个按钮置灰，热键/托盘命令会提示先开启放大镜。
+- **拖边调整尺寸**：对侧边或角保持固定，遵循「保持比例」设置；按住 `Ctrl` 可临时反转比例锁。数字输入、尺寸滑块与方向快捷键继续以窗口中心为锚点。
 - **恢复默认**：点击顶部「恢复默认」可将全部配置、4 组选区槽位与倍率预设恢复出厂值，若曾启用开机自启也会同步清理注册表项。
 
 ---
@@ -113,7 +115,7 @@ src/platform    显示器拓扑与 DPI、输入线程、托盘菜单、自启注
 src/capture     ICaptureBackend 接口；DXGI Desktop Duplication 主路径与 GDI BitBlt 回退
 src/render      D3D11 着色器渲染管线、GPU 冻结深拷贝、剪贴板回读与 DirectComposition 呈现
 src/app         设置窗、放大覆盖窗、框选遮罩、组合根与程序入口
-tests/          4051 项核心单元测试与多套真实桌面端到端验收脚本
+tests/          5965 项核心单元测试与多套真实桌面端到端验收脚本
 ```
 
 ### 关键设计原则
@@ -132,10 +134,10 @@ tests/          4051 项核心单元测试与多套真实桌面端到端验收�
 
 ```bash
 python -m pip install ziglang
-./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.2.0.zip
+./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.2.1.zip
 ./build.sh release      # 生成 build/magnifier.exe
 ./build.sh console      # 带控制台的发布版，便于诊断输出
-./build.sh test         # 构建并运行 4051 项核心单元测试
+./build.sh test         # 构建并运行 5965 项核心检查
 ./build.sh debug        # -O0 调试构建（启用断言）
 ./build.sh clean        # 清理 build/
 ```
@@ -145,7 +147,7 @@ python -m pip install ziglang
 | 产物 | 说明 |
 |---|---|
 | `ScreenMagnifier.exe` | 独立单文件可执行程序（约 1.4 MB），内嵌 7 档图标与 `PerMonitorV2` / `asInvoker` 清单 |
-| `ScreenMagnifier-1.2.0.zip` | 便携分发包（约 0.56 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
+| `ScreenMagnifier-1.2.1.zip` | 便携分发包（约 0.56 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
 
 所有导入 DLL（`d3d11`、`dxgi`、`dcomp`、`gdiplus`、`comctl32`、`kernel32`、UCRT 等）均为 Windows 10/11 系统自带，无需附带额外运行库；`D3DCompile` 在运行时从 `d3dcompiler_47.dll` 动态加载。设置环境变量 `MAG_DIAG=1` 可在状态栏附加内部帧计数与桌面几何诊断信息。
 
@@ -154,8 +156,9 @@ python -m pip install ziglang
 ## 测试与实测数据
 
 ```bash
-./build.sh test                                      # 4051 项核心领域单元测试
+./build.sh test                                      # 5965 项核心领域单元测试
 python tests/verify_v120.py --require-live-desktop   # v1.2.0 全量验收（布局/双轴滚动/解绑/冻结像素/CF_DIB/浮窗）
+python tests/verify_v121.py --require-live-desktop   # v1.2.1 修复验收（边框像素/拖边锚点/按钮/录键/托盘恢复/单实例）
 python tests/verify_v110.py --require-live-cursor    # v1.1.0 快捷键、跟随鼠标、指针叠加与自启/静默启动
 python tests/verify_multimonitor.py --require-pixels # 非对称多屏框选、空洞吸附、270° 旋转与跨屏接缝像素比对
 python tests/verify_features.py                      # 默认设置、中英切换像素一致、滑块、重置与滚动条

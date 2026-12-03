@@ -28,7 +28,7 @@ public:
         std::function<void(PointPx)> on_drag_update;     // move drag in progress
         std::function<void()> on_drag_end;
         std::function<void(ResizeHandle, PointPx)> on_resize_begin;
-        std::function<void(ResizeHandle, PointPx)> on_resize_update;
+        std::function<void(ResizeHandle, PointPx, bool)> on_resize_update;
         std::function<void()> on_resize_end;
         std::function<void(SizePx)> on_client_size_changed;
         std::function<void()> on_close_requested;
@@ -50,6 +50,7 @@ public:
     void destroy() noexcept;
 
     HWND hwnd() const noexcept { return hwnd_; }
+    bool is_dragging() const noexcept { return dragging_; }
 
     // Applies the window rect (physical pixels, virtual-desktop coordinates)
     // and pushes the new client size to the renderer.

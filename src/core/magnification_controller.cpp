@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -230,6 +231,69 @@ void MagnificationController::step_factor(int steps) {
 
     if (factor == config_.factor_q16) return;
     config_.factor_q16 = factor;
+    publish_current();
+}
+
+RectPx resize_output_rect(RectPx origin, ResizeHandle handle, PointPx delta,
+                          bool keep_aspect, RectPx bounds) noexcept {
+    const bool left = handle_has(handle, ResizeHandle::Left);
+    const bool right = handle_has(handle, ResizeHandle::Right);
+    const bool top = handle_has(handle, ResizeHandle::Top);
+    const bool bottom = handle_has(handle, ResizeHandle::Bottom);
+    if ((!left && !right && !top && !bottom) || is_empty(origin) || is_empty(bounds)) {
+        return origin;
+    }
+    using Wide = std::int64_t;
+    const Wide w0 = width_of(origin), h0 = height_of(origin);
+    Wide w = w0 + (left ? -Wide{delta.x} : right ? Wide{delta.x} : 0);
+    Wide h = h0 + (top ? -Wide{delta.y} : bottom ? Wide{delta.y} : 0);
+    const Wide max_w = std::max<Wide>(1, left ? Wide{origin.right} - bounds.left
+                                             : Wide{bounds.right} - origin.left);
+    const Wide max_h = std::max<Wide>(1, top ? Wide{origin.bottom} - bounds.top
+                                            : Wide{bounds.bottom} - origin.top);
+    const Wide min_w = std::min<Wide>(kMinOutputEdgePx, max_w);
+    const Wide min_h = std::min<Wide>(kMinOutputEdgePx, max_h);
+    const auto scaled = [](Wide value, Wide num, Wide den) { return (value * num + den / 2) / den; };
+    if (keep_aspect) {
+        // A side drag owns its axis even when shrinking. At a corner use the
+        // larger relative delta; signed comparisons used to swallow shrinks.
+        const bool use_width = (left || right) &&
+            (!(top || bottom) || std::abs(w - w0) * h0 >= std::abs(h - h0) * w0);
+        if (use_width) {
+            w = std::clamp(w, min_w, max_w);
+            h = scaled(w, h0, w0);
+            if (h < min_h || h > max_h) {
+                h = std::clamp(h, min_h, max_h);
+                w = scaled(h, w0, h0);
+            }
+        } else {
+            h = std::clamp(h, min_h, max_h);
+            w = scaled(h, w0, h0);
+            if (w < min_w || w > max_w) {
+                w = std::clamp(w, min_w, max_w);
+                h = scaled(w, h0, w0);
+            }
+        }
+    } else {
+        w = std::clamp(w, min_w, max_w);
+        h = std::clamp(h, min_h, max_h);
+    }
+    const Px width = static_cast<Px>(w), height = static_cast<Px>(h);
+    const Px x = left ? origin.right - width : origin.left;
+    const Px y = top ? origin.bottom - height : origin.top;
+    return RectPx{x, y, x + width, y + height};
+}
+
+void MagnificationController::set_output_rect(RectPx rect_px) {
+    const SizePx size = size_of(rect_px);
+    if (size.width < kMinOutputEdgePx || size.height < kMinOutputEdgePx ||
+        rect_px.left < virtual_bounds_px_.left || rect_px.top < virtual_bounds_px_.top ||
+        rect_px.right > virtual_bounds_px_.right || rect_px.bottom > virtual_bounds_px_.bottom) {
+        throw std::out_of_range("output rectangle outside virtual desktop or below minimum");
+    }
+    if (rect_px == output_rect()) return;
+    config_.output_size_px = size;
+    output_position_px_ = PointPx{rect_px.left, rect_px.top};
     publish_current();
 }
 

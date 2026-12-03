@@ -42,7 +42,6 @@ constexpr Px kWindowResizeStepPx = 40;
 struct DragState {
     PointPx origin_cursor{};
     RectPx origin_rect{};
-    SizePx origin_size{};
 };
 
 }  // namespace
@@ -207,11 +206,16 @@ AppHost::~AppHost() {
 }
 
 LRESULT CALLBACK AppHost::pump_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    static const UINT taskbar_created = ::RegisterWindowMessageW(L"TaskbarCreated");
     if (message == WM_TIMER) {
         if (g_host && !g_host->shutting_down_.load()) g_host->pump_events();
         return 0;
     }
     if (g_host && !g_host->shutting_down_.load()) {
+        if (taskbar_created != 0 && message == taskbar_created) {
+            g_host->tray_.restore();
+            return 0;
+        }
         // The tray icon posts its menu selections here. Without this the menu
         // would appear and do nothing at all.
         unsigned command = 0;
@@ -419,40 +423,23 @@ bool AppHost::initialize(bool start_minimized_cli) {
     };
 
     overlay_cbs.on_resize_begin = [this, drag](ResizeHandle, PointPx) {
-        drag->origin_size = magnifier_->current().output_size_px;
-        drag->origin_rect = magnifier_->output_rect();
+        drag->origin_rect = overlay_.window_rect_px();
     };
-    overlay_cbs.on_resize_update = [this, drag](ResizeHandle handle, PointPx delta) {
-        SizePx size = drag->origin_size;
-        // Dragging an edge moves that edge and leaves the opposite one where it
-        // was, so the left and top handles have to shift the origin as well as
-        // change the size. Resizing alone grows the window to the right.
-        Px left = drag->origin_rect.left;
-        Px top = drag->origin_rect.top;
-        if (handle_has(handle, ResizeHandle::Right)) {
-            size.width = drag->origin_size.width + delta.x;
-        } else if (handle_has(handle, ResizeHandle::Left)) {
-            size.width = drag->origin_size.width - delta.x;
-            left = drag->origin_rect.left + delta.x;
-        }
-        if (handle_has(handle, ResizeHandle::Bottom)) {
-            size.height = drag->origin_size.height + delta.y;
-        } else if (handle_has(handle, ResizeHandle::Top)) {
-            size.height = drag->origin_size.height - delta.y;
-            top = drag->origin_rect.top + delta.y;
-        }
-        size.width = std::max<Px>(size.width, kMinOutputEdgePx);
-        size.height = std::max<Px>(size.height, kMinOutputEdgePx);
-        try {
-            magnifier_->resize_output(size);
-        } catch (const std::out_of_range&) {
-            return;
+    overlay_cbs.on_resize_update = [this, drag](ResizeHandle handle, PointPx delta, bool ctrl) {
+        const RectPx next = resize_output_rect(drag->origin_rect, handle, delta,
+                                               config_.keep_aspect_ratio != ctrl,
+                                               topo_.virtual_desktop_px);
+        if (config_.follow_cursor && config_.follow_cursor_floating) {
+            // Preserve the fixed-window position while resizing a docked lens.
+            MagnificationConfig cfg = magnifier_->current();
+            cfg.output_size_px = size_of(next);
+            magnifier_->set(cfg);
+            floating_docked_rect_ = next;
+        } else {
+            magnifier_->set_output_rect(next);
+            config_.output_position_auto = false;
         }
         config_.output_size_px = magnifier_->current().output_size_px;
-        if (handle_has(handle, ResizeHandle::Left) || handle_has(handle, ResizeHandle::Top)) {
-            config_.output_position_auto = false;
-            magnifier_->set_output_position(PointPx{left, top});
-        }
         apply_geometry_to_window();
         publish_snapshot();
     };
@@ -1258,6 +1245,9 @@ void AppHost::set_start_in_pass_through_pref(bool enable) {
 
 void AppHost::set_frozen(bool enable) {
     if (enable && (!fsm_ || fsm_->state() == InteractionState::Off)) {
+        notice_ = Notice{Str::FreezeNeedActive};
+        refresh_status();
+        ui_dirty_ = true;
         return;
     }
     if (frozen_ == enable) return;
@@ -1283,7 +1273,6 @@ void AppHost::set_frozen(bool enable) {
 }
 
 void AppHost::toggle_freeze() {
-    if (!fsm_ || fsm_->state() == InteractionState::Off) return;
     set_frozen(!frozen_);
 }
 
@@ -1378,7 +1367,7 @@ bool AppHost::floating_lens_active() const noexcept {
     const InteractionState state = fsm_ ? fsm_->state() : InteractionState::Off;
     return config_.follow_cursor && config_.follow_cursor_floating && fsm_ &&
            (state == InteractionState::Interactive || state == InteractionState::PassThrough) &&
-           !frozen_;
+           !frozen_ && !overlay_.is_dragging();
 }
 
 RectPx AppHost::floating_rect_for_cursor(PointPx cursor, bool attach_to_cursor) const {

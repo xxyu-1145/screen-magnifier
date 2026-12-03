@@ -612,7 +612,7 @@ void paint_button(const DRAWITEMSTRUCT* dis, ButtonKind kind, bool checked, bool
 
             Font font(th.body_family, th.body_size,
                       checked ? FontStyleBold : FontStyleRegular, UnitPoint);
-            draw_text(g, label, box, font, checked ? th.on_accent : th.text,
+            draw_text(g, label, box, font, disabled ? th.text_muted : checked ? th.on_accent : th.text,
                       TextCenter | TextVCenter | TextEllipsis);
         }
     }
@@ -2886,6 +2886,10 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
         s.last_state = state;
         set_text(s.startstop,
                  tr(state == InteractionState::Off ? Str::StartMagnifier : Str::StopMagnifier));
+        EnableWindow(s.freeze_btn, state != InteractionState::Off);
+        EnableWindow(s.copy_btn, state != InteractionState::Off);
+        InvalidateRect(s.freeze_btn, nullptr, FALSE);
+        InvalidateRect(s.copy_btn, nullptr, FALSE);
     }
     if (!have_previous || s.last_frozen != frozen) {
         s.last_frozen = frozen;

@@ -1,8 +1,50 @@
 # Status
 
-_Last updated: 2026-12-02 (fixed-window Follow Cursor zoom contract and Floating Lens edge-click recovery; final build, package, and live-desktop checks recorded below.)_
+_Last updated: 2026-12-03 (v1.2.1 fixes implemented and verified locally; CPU sampling variation and a test configuration-restoration incident recorded below.)_
 
-## Where the project stands
+## v1.2.1 — local verified build (2026-12-03)
+
+All five P0 items in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) are implemented. The local package is `dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.2.1.zip` (online release not yet published).
+
+- **Visible borders:** one HLSL distance calculation now drives the antialiased aperture and DPI-scaled inner stroke for Rectangle / Circle / Ellipse / RoundedRectangle. Blue `(46,158,255)` and frozen amber `(245,158,36)` were measured on the live desktop; disabling the border restores the source pixels.
+- **Anchored edge resizing:** existing drag geometry now resolves once in `core/magnification_controller.*`; the controller adopts the final rectangle without recentering it. The overlay forwards the drag and avoids repeated `SetWindowPos` for unchanged geometry. Eight handles preserve opposite edges/corners, paired bounds preserve the aspect ratio, and Ctrl temporarily reverses the ratio preference. Frozen Floating Lens resizing starts from the actual lens rectangle and retains the fixed-window position.
+- **Off-state feedback:** Freeze and Copy are disabled and visibly muted while Off. Hotkeys/tray actions explain that magnification must start first. Hidden settings still defer UI updates until shown.
+- **Readable shortcuts:** main-keyboard punctuation uses `= - , . / ; [ ] \ ' ` symbols; old `Oem*` aliases still parse, persisted numeric chords are unchanged, and `Num+` now round-trips separately from the main plus key. The 24 existing action indices were not changed.
+- **Tray / activation:** one click opens settings, double click toggles magnification, `TaskbarCreated` restores a missing icon, and launching a second process brings the first settings window to the foreground and exits 0. `--minimized` stays silent. The recovery test removes only its own tray icon and queries the shell after the simulated broadcast; the user's Explorer process was not restarted.
+
+### Fresh validation
+
+| Command | Observed result |
+|---|---|
+| `./build.sh test` | 5965 core checks passed |
+| `./build.sh release` / `./build.sh package` | Success; EXE 1,422,848 bytes, ZIP 583,382 bytes |
+| `python tools/check_resources.py dist/ScreenMagnifier.exe` | 7 icon sizes and manifest valid |
+| `python tests/verify_package.py` | Unpacked from Chinese/space path, rendered and exited 0; all 14 concrete DLL imports are Windows components |
+| `python tests/verify_v121.py --require-live-desktop` | 59 checks passed; 0 skipped, including real shortcut recording and visible disabled labels |
+| `python tests/verify_features.py` | 0 failures; language repaint diff 0.00; ZH/EN layout and scrolling passed |
+| `python tests/verify_visual.py` | 5/5 passed; rectangle and viewport-factor comparison diff 0.00 |
+| `python tests/verify_multimonitor.py --require-pixels` | 0 failures / 0 skipped; secondary rotation 270 and cross-monitor seam diffs 0.00 |
+| `python tests/verify_v110.py --require-live-cursor` | Passed; no skipped live-cursor checks |
+| `python tests/verify_v120.py --require-live-desktop` | Passed; no skipped checks; four clipboard formats restored and verified |
+| `python tests/verify_stress.py` | 15 show/hide cycles plus WM_DISPLAYCHANGE passed |
+| `python tests/verify_picker.py` / `python tests/verify_runtime.py` | Picker passed; runtime 22/22 passed |
+| `python tests/measure_perf.py` | Fresh isolated-profile run: idle 48.2 MB / 0.00% one-core CPU; running 82.7 MB / 6.56% / 56 fps; off 3.0 MB |
+
+The measured desktop was `Default`, with primary `2560×1440 / 125% / 0°` and secondary `1600×2560 / 150% / 270°` at `(-1600,-484)`. No display mode was changed; this run does not claim 90° or 180° coverage. Raw logs are in `build/v121-validation/`. The screenshot `docs/settings.png` shows the current friendly shortcuts and disabled footer actions.
+
+### Failures, harness repairs and unresolved effects
+
+The first performance sample failed the one-core CPU gate at **10.31%**; a comparison measured baseline 1.2.0 at 9.06% and 1.2.1 close to 10%, and a later fresh-profile run passed at 6.56%. These are separate observations, not a claim of a CPU optimization; the first sample and comparison remain in the logs.
+
+The old visual harness compared source pixels with `show_border=true`. With the border finally visible, it correctly measured a 4.22 difference confined to the outline. `verify_visual.py` now disables that intentional overlay for exact source comparisons, while `verify_v121.py` explicitly checks the outline colours and transitions.
+
+The multi-monitor harness twice crashed in Python 3.14 / Tcl while destroying a mixed-DPI `Toplevel` after all pixel assertions passed. A single-case reproduction isolated the same failure; independent Tk roots completed that same scene cleanly. The harness now uses independent roots and destroys both, and its full rerun exits 0.
+
+**Configuration-restoration incident remains unresolved:** the early native harness crash bypassed `finally`; a later rerun overwrote the crash's recovery backup. The real `%APPDATA%\Magnifier\config.json` was replaced by test settings (including selection `[-140,590,140,790]`, factor 2× and output 560×400). The task-start configuration has not been recovered. A copy of the remaining state is saved at `build/v121-validation/config-before-isolated-runs.json`. Subsequent runs use an isolated `APPDATA` and verify the real file is unchanged; `verify_multimonitor.py` now refuses to overwrite an existing `.json.multimon_bak` and that guard was exercised with byte-for-byte checks. Successful restoration messages from later isolated runs do not prove restoration of the lost task-start configuration.
+
+D-1 / D-2 / D-3 are finalized in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md). v1.3.0 and Backlog work have not started yet. The detailed changes, reuse decisions and per-item evidence are in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
+
+## v1.2.0 baseline history
 
 **v1.2.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.2.0.zip`). It lands all P0/P1/P2 items from [docs/ROADMAP.md](ROADMAP.md) plus pre-release hardening while keeping the 125% DPI settings window at `1315×990` (`≤ 1035px` budget, zero clipping / zero overlap in ZH & EN):
 - **P0**: Live `show_border` hot-update (`RenderService::set_show_border`); bare `Backspace`/`Delete` hotkey unbinding (`Unbound` + OS hotkey release); UI entries for `target_fps` (including **Follow screen refresh rate** `0` / `30` / `60` / `120`, reading per-monitor `DEVMODEW.dmDisplayFrequency` in `topology.cpp`), RoundedRectangle `selection_corner_radius_px` slider, and `start_in_pass_through`; refreshed `docs/settings.png`.

@@ -83,17 +83,32 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     icc.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES | ICC_PROGRESS_CLASS;
     ::InitCommonControlsEx(&icc);
 
-    // A second instance would fight over the same global hotkeys.
+    const bool start_minimized_cli = parse_start_minimized_arg();
+    // A second instance wakes the existing settings window instead of fighting
+    // over global hotkeys. Autostart's --minimized remains silent.
     HANDLE single = ::CreateMutexW(nullptr, TRUE, L"Local\\ScreenMagnifier.SingleInstance");
     if (single && ::GetLastError() == ERROR_ALREADY_EXISTS) {
-        ::MessageBoxW(nullptr,
-                      L"Screen Magnifier is already running.\n"
-                      L"Look for its icon in the notification area.",
-                      L"Screen Magnifier", MB_OK | MB_ICONINFORMATION);
+        if (!start_minimized_cli) {
+            // The mutex precedes window creation; tolerate a simultaneous
+            // launch while the first instance is still probing capture.
+            HWND existing = nullptr;
+            for (int attempt = 0; attempt < 60 && !existing; ++attempt) {
+                existing = ::FindWindowW(L"MagHostPumpWindow", nullptr);
+                if (!existing) ::Sleep(50);
+            }
+            if (existing) {
+                DWORD pid = 0;
+                ::GetWindowThreadProcessId(existing, &pid);
+                if (pid != 0) ::AllowSetForegroundWindow(pid);
+                DWORD_PTR result = 0;
+                ::SendMessageTimeoutW(existing, WM_COMMAND, mag::TrayIcon::CmdSettings, 0,
+                                      SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result);
+            }
+        }
+        ::CloseHandle(single);
         return 0;
     }
 
-    const bool start_minimized_cli = parse_start_minimized_arg();
     mag::AppHost host(instance);
     if (!host.initialize(start_minimized_cli)) {
         report_startup_failure(host.last_error());

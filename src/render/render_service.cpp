@@ -116,40 +116,37 @@ VSOut VS(uint id : SV_VertexID)
     return o;
 }
 
-// Coverage of the selection shape at client-space pixel position p.
-// Returns 1 inside the shape and falls smoothly to 0 across roughly one pixel,
-// which is what keeps circle and rounded-rect edges from looking jagged.
-float ShapeCoverage(float2 p, float4 r, float4 sp)
+// Signed distance in client pixels, negative inside. One distance drives both
+// the antialiased silhouette and its DPI-scaled inner border.
+float ShapeDistance(float2 p, float4 r, float4 sp)
 {
     float2 centre = (r.xy + r.zw) * 0.5;
     // Not named `half`: that is a built-in HLSL type keyword.
     float2 ext    = max((r.zw - r.xy) * 0.5, float2(0.5, 0.5));
     float2 d      = abs(p - centre);
     float  type   = sp.x;
-    // One client pixel expressed in the shape's normalised radius space.
-    float  aa     = 1.0 / max(min(ext.x, ext.y), 1.0);
-
     if (type < 0.5)                       // rectangle
-        return 1.0;
+        return max(d.x - ext.x, d.y - ext.y);
 
     if (type < 1.5)                       // circle: min(w,h) diameter, centred
     {
         float radius = min(ext.x, ext.y);
-        float dist   = length(d);
-        return 1.0 - smoothstep(radius - 1.0, radius, dist);
+        return length(d) - radius;
     }
 
     if (type < 2.5)                       // ellipse
     {
-        float k = length(d / ext);
-        return 1.0 - smoothstep(1.0 - aa * 2.0, 1.0, k);
+        // First-order Euclidean distance near the ellipse, exact on its axes.
+        // Normalising by the gradient keeps border thickness in client pixels.
+        float k0 = length(d / ext);
+        float k1 = length(d / (ext * ext));
+        return k1 > 0.000001 ? k0 * (k0 - 1.0) / k1 : -min(ext.x, ext.y);
     }
 
     // Rounded rectangle: straight bands plus four corner quadrants.
     float radius = clamp(sp.y, 0.0, min(ext.x, ext.y));
-    float2 q     = max(d - (ext - radius), 0.0);
-    float dist   = length(q) - radius;
-    return 1.0 - smoothstep(-1.0, 0.0, dist);
+    float2 q = d - (ext - radius);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 }
 
 // Five-tap smoothing: more detail than a single bilinear fetch without the cost
@@ -168,7 +165,10 @@ float3 SampleSmoothed(float2 uv)
 
 float4 PS(VSOut i) : SV_Target
 {
-    float coverage = ShapeCoverage(i.pos.xy, mask_rect, shape_params);
+    float distance = ShapeDistance(i.pos.xy, mask_rect, shape_params);
+    // Axis-aligned rectangle edges already coincide with pixel boundaries.
+    float coverage = shape_params.x < 0.5 ? step(distance, 0.0)
+                                         : 1.0 - smoothstep(-1.0, 0.0, distance);
     if (coverage <= 0.0005)
         discard;
 
@@ -216,9 +216,11 @@ float4 PS(VSOut i) : SV_Target
 
     // A thin accent outline traces the mask edge so the user can see where the
     // magnified region ends. It is only visible when borders are enabled.
-    float edge = 1.0 - coverage;
-    if (style.a > 0.5 && edge > 0.002)
-        rgb = lerp(rgb, style.rgb, saturate(edge * 1.6));
+    if (style.a > 0.5 && shape_params.z > 0.0)
+    {
+        float edge = smoothstep(-shape_params.z - 0.5, -shape_params.z + 0.5, distance);
+        rgb = lerp(rgb, style.rgb, edge);
+    }
 
     // Premultiplied alpha, matching DXGI_ALPHA_MODE_PREMULTIPLIED.
     float alpha = coverage * effects.x;

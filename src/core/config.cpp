@@ -63,15 +63,20 @@ constexpr KeyName kKeyNames[] = {
     {"Num6", 0x66},             {"Num7", 0x67},         {"Num8", 0x68},
     {"Num9", 0x69},             {"Num*", 0x6A},         {"Num+", 0x6B},
     {"Num-", 0x6D},             {"Num.", 0x6E},         {"Num/", 0x6F},
-    {"NumLock", 0x90},          {"ScrollLock", 0x91},   {"OemSemicolon", 0xBA},
-    {"OemPlus", 0xBB},          {"OemComma", 0xBC},     {"OemMinus", 0xBD},
-    {"OemPeriod", 0xBE},        {"OemQuestion", 0xBF},  {"OemTilde", 0xC0},
-    {"OemOpenBracket", 0xDB},   {"OemBackslash", 0xDC}, {"OemCloseBracket", 0xDD},
-    {"OemQuote", 0xDE},
+    {"NumLock", 0x90},          {"ScrollLock", 0x91},   {";", 0xBA},
+    {"=", 0xBB},                {",", 0xBC},            {"-", 0xBD},
+    {".", 0xBE},                {"/", 0xBF},            {"`", 0xC0},
+    {"[", 0xDB},                {"\\", 0xDC},           {"]", 0xDD},
+    {"'", 0xDE},
 };
 
 // Extra spellings a hand-edited file may use.
 constexpr KeyName kKeyAliases[] = {
+    // Keep every legacy name readable in hand-edited / older configs.
+    {"OemSemicolon", 0xBA}, {"OemPlus", 0xBB}, {"OemComma", 0xBC},
+    {"OemMinus", 0xBD}, {"OemPeriod", 0xBE}, {"OemQuestion", 0xBF},
+    {"OemTilde", 0xC0}, {"OemOpenBracket", 0xDB}, {"OemBackslash", 0xDC},
+    {"OemCloseBracket", 0xDD}, {"OemQuote", 0xDE},
     {"Escape", 0x1B},   {"Return", 0x0D}, {"Del", 0x2E},   {"Ins", 0x2D},
     {"PgUp", 0x21},     {"PgDn", 0x22},   {"Plus", 0xBB},  {"Minus", 0xBD},
     {"Equal", 0xBB},    {"Equals", 0xBB}, {"Windows", 0x5B}, {"Super", 0x5B},
@@ -142,7 +147,6 @@ bool vk_from_name(const std::string& name, std::uint32_t& out) noexcept {
             out = kVkOemPlus;
             return true;
         }
-        return false;
     }
 
     const char head = upper_ascii(name[0]);
@@ -1226,6 +1230,12 @@ bool parse_chord(const std::string& text, HotkeyChord& out) noexcept {
             while (token_begin < token_end && is_blank(token[token_begin])) ++token_begin;
             while (token_end > token_begin && is_blank(token[token_end - 1])) --token_end;
             token = token.substr(token_begin, token_end - token_begin);
+
+            // The last '+' belongs to the keypad key, not the chord separator.
+            if (iequals(token, "Num") && i + 1 == end) {
+                vk = 0x6B;
+                break;
+            }
 
             if (token.empty()) {
                 // "Ctrl+Alt++" spells the plus key with a bare '+'.

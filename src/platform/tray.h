@@ -40,6 +40,8 @@ public:
 
     void set_tooltip(const std::wstring& text);
     void set_visible(bool visible);
+    // Explorer forgets icons when its taskbar is recreated.
+    void restore();
     void set_follow_cursor_checked(bool checked) noexcept { follow_cursor_checked_ = checked; }
     void set_frozen_checked(bool checked) noexcept { frozen_checked_ = checked; }
     void set_pass_through_checked(bool checked) noexcept { pass_through_checked_ = checked; }

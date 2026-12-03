@@ -122,77 +122,6 @@ LPCWSTR cursor_for_handle(ResizeHandle handle) noexcept {
     }
 }
 
-// value * num / den with round-half-away-from-zero, in int64 so a desktop-sized
-// edge at 20x cannot overflow. den is positive by construction.
-Px scale_ratio(Px value, Px num, Px den) noexcept {
-    if (den == 0) return value;
-    const std::int64_t v = static_cast<std::int64_t>(value) * num;
-    const std::int64_t d = den;
-    const std::int64_t half = d / 2;
-    return static_cast<Px>(v >= 0 ? (v + half) / d : (v - half) / d);
-}
-
-// Edge-drag geometry: the anchored edges stay put, the grabbed edges follow the
-// pointer, the aspect ratio is preserved on Ctrl, the window never falls below
-// the contractual minimum and the grabbed edges never leave the desktop.
-RectPx resize_rect(const RectPx& origin, ResizeHandle handle, Px dx, Px dy, bool keep_aspect,
-                   const RectPx& bounds) noexcept {
-    const bool grip_left = handle_has(handle, ResizeHandle::Left);
-    const bool grip_top = handle_has(handle, ResizeHandle::Top);
-    const bool grip_right = handle_has(handle, ResizeHandle::Right);
-    const bool grip_bottom = handle_has(handle, ResizeHandle::Bottom);
-
-    Px left = origin.left;
-    Px top = origin.top;
-    Px right = origin.right;
-    Px bottom = origin.bottom;
-    if (grip_left) left += dx;
-    if (grip_right) right += dx;
-    if (grip_top) top += dy;
-    if (grip_bottom) bottom += dy;
-
-    if (keep_aspect) {
-        const Px w0 = width_of(origin);
-        const Px h0 = height_of(origin);
-        if (w0 > 0 && h0 > 0) {
-            // Only one axis can be honoured exactly, so follow whichever the
-            // pointer moved further relative to the starting size.
-            const std::int64_t dw = static_cast<std::int64_t>(right - left - w0) * h0;
-            const std::int64_t dh = static_cast<std::int64_t>(bottom - top - h0) * w0;
-            if (dw >= dh) {
-                const Px nh = scale_ratio(right - left, h0, w0);
-                if (grip_top) top = bottom - nh; else bottom = top + nh;
-            } else {
-                const Px nw = scale_ratio(bottom - top, w0, h0);
-                if (grip_left) left = right - nw; else right = left + nw;
-            }
-        }
-    }
-
-    // The dragged edge stops at the minimum instead of the window collapsing.
-    if (right - left < kMinOutputEdgePx) {
-        if (grip_left) left = right - kMinOutputEdgePx; else right = left + kMinOutputEdgePx;
-    }
-    if (bottom - top < kMinOutputEdgePx) {
-        if (grip_top) top = bottom - kMinOutputEdgePx; else bottom = top + kMinOutputEdgePx;
-    }
-
-    // Clamp only the moving edges so the anchored corner never slides.
-    if (grip_left && left < bounds.left) left = bounds.left;
-    if (grip_top && top < bounds.top) top = bounds.top;
-    if (grip_right && right > bounds.right) right = bounds.right;
-    if (grip_bottom && bottom > bounds.bottom) bottom = bounds.bottom;
-
-    if (right - left < kMinOutputEdgePx) {
-        if (grip_left) left = right - kMinOutputEdgePx; else right = left + kMinOutputEdgePx;
-    }
-    if (bottom - top < kMinOutputEdgePx) {
-        if (grip_top) top = bottom - kMinOutputEdgePx; else bottom = top + kMinOutputEdgePx;
-    }
-
-    return RectPx{left, top, right, bottom};
-}
-
 void apply_border_color(HWND hwnd, DWORD color) noexcept {
     if (hwnd == nullptr) return;
     DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &color, sizeof(color));
@@ -286,6 +215,7 @@ void OverlayWindow::hide() noexcept {
 void OverlayWindow::apply_geometry(const RectPx& window_rect_px) {
     if (hwnd_ == nullptr || is_empty(window_rect_px)) return;
     const RectPx r = normalize(window_rect_px);
+    if (r == this->window_rect_px()) return;
     // WM_SIZE, raised synchronously from here, is what pushes the new client
     // size to the renderer through on_client_size_changed.
     SetWindowPos(hwnd_, nullptr, r.left, r.top, width_of(r), height_of(r),
@@ -422,27 +352,21 @@ void OverlayWindow::update_drag(PointPx cursor, bool ctrl_down) {
     const RectPx bounds = virtual_desktop_rect();
     const RectPx before = window_rect_px();
 
-    RectPx next;
     if (dragging_resize_) {
-        next = resize_rect(drag_origin_rect_, active_handle_, dx, dy, ctrl_down, bounds);
-    } else {
-        const RectPx moved{drag_origin_rect_.left + dx, drag_origin_rect_.top + dy,
-                           drag_origin_rect_.right + dx, drag_origin_rect_.bottom + dy};
-        next = clamp_into(moved, bounds);
-    }
-
-    if (next != before) apply_geometry(next);
-
-    if (dragging_resize_) {
+        // The controller resolves and commits geometry; never write a competing
+        // rectangle here before notifying it.
         if (callbacks_.on_resize_update) {
-            callbacks_.on_resize_update(active_handle_, PointPx{dx, dy});
+            callbacks_.on_resize_update(active_handle_, PointPx{dx, dy}, ctrl_down);
         }
-    } else {
-        if (callbacks_.on_drag_update) callbacks_.on_drag_update(cursor);
-        if ((next.left != before.left || next.top != before.top) &&
-            callbacks_.on_position_changed) {
-            callbacks_.on_position_changed(PointPx{next.left, next.top});
-        }
+        return;
+    }
+    const RectPx moved{drag_origin_rect_.left + dx, drag_origin_rect_.top + dy,
+                       drag_origin_rect_.right + dx, drag_origin_rect_.bottom + dy};
+    const RectPx next = clamp_into(moved, bounds);
+    if (next != before) apply_geometry(next);
+    if (callbacks_.on_drag_update) callbacks_.on_drag_update(cursor);
+    if ((next.left != before.left || next.top != before.top) && callbacks_.on_position_changed) {
+        callbacks_.on_position_changed(PointPx{next.left, next.top});
     }
 }
 
@@ -538,7 +462,9 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (dragging_) {
                 POINT screen{coord_x(lp), coord_y(lp)};
                 if (ClientToScreen(hwnd, &screen)) {
-                    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    // Mouse-message flags describe the modifier at this move,
+                    // including when this no-activate window lacks key focus.
+                    const bool ctrl = (wp & MK_CONTROL) != 0;
                     update_drag(PointPx{screen.x, screen.y}, ctrl);
                 }
             }

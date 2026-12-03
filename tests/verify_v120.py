@@ -1054,7 +1054,9 @@ def main() -> int:
             copy_btn = find_child(p.pid, ID_COPY_BTN)
             freeze_btn = find_child(p.pid, ID_FREEZE_BTN)
             if copy_btn:
-                u.SendMessageW(copy_btn, BM_CLICK, 0, 0)
+                check("freeze/copy buttons are disabled while Off",
+                      not u.IsWindowEnabled(copy_btn) and not u.IsWindowEnabled(freeze_btn))
+                press(p.pid, ACT_COPY_MAGNIFIED, settle=0.1)
                 time.sleep(0.7)
                 st_off_copy = status_line(p.pid)
                 check("copy while Off shows helpful notice without crashing",

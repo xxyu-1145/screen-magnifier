@@ -42,6 +42,11 @@ SizePx default_output_size(const SelectionConfig& sel, Q16 factor) noexcept;
 // passes through here -- validate() owns that path.
 SizePx first_run_output_size(SizePx shipped_default, SizePx desktop_px) noexcept;
 
+// Edge/corner drags preserve the opposite edges, clamp both dimensions as a
+// pair when locked, and always resolve from the rectangle at drag start.
+RectPx resize_output_rect(RectPx origin, ResizeHandle handle, PointPx delta,
+                          bool keep_aspect, RectPx bounds) noexcept;
+
 class MagnificationController {
 public:
     // Throws std::invalid_argument when `virtual_bounds_px` is empty.
@@ -57,6 +62,9 @@ public:
     void step_factor(int steps);              // multiplicative ladder, no throw
 
     void resize_output(SizePx size_px);       // throws std::out_of_range
+    // Adopt an already resolved drag rectangle without recentering or applying
+    // the ratio lock a second time. Publishes one geometry change.
+    void set_output_rect(RectPx rect_px);     // throws std::out_of_range
     void step_output_size(Px dx, Px dy);
 
     void set_keep_aspect_ratio(bool keep);
@@ -88,11 +96,10 @@ private:
     void clamp_position();
     // Fits a proposed window size to the proportions the window has now, when
     // the ratio is being kept. Every resize path goes through this -- the typed
-    // size and the Apply button, the arrow hotkeys, the size slider and an edge
-    // drag on the window itself -- so "keep the ratio" means the same thing
-    // wherever the resize came from. The axis the caller moved decides which one
-    // is authoritative; when both moved (a corner drag, or two numbers typed
-    // into the boxes) the width wins, being the axis people read first.
+    // size and the Apply button, the arrow hotkeys and the size slider. Edge
+    // drags use resize_output_rect() to preserve the opposite edges instead
+    // of the centre. Here the axis the caller moved is authoritative; when
+    // both numbers changed, width wins.
     SizePx with_ratio_lock(SizePx size_px) const noexcept;
 
     IEventBus& bus_;

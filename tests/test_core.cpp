@@ -4,6 +4,7 @@
 // so a tiny check macro plus a fixed seed keeps this buildable with the same
 // zig/clang invocation as the app.
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -895,6 +896,37 @@ void test_hotkey_text() {
     CHECK(mag::parse_chord("", unbound));
     CHECK(!mag::chord_is_bound(unbound));
 
+    // User-facing punctuation must retain the same VK as legacy config names;
+    // the keypad '+' must not silently turn into the main keyboard '+' key.
+    struct Punctuation { const char* legacy; const char* label; std::uint32_t vk; };
+    const Punctuation punctuation[] = {
+        {"OemSemicolon", ";", 0xBA}, {"OemPlus", "=", 0xBB},
+        {"OemComma", ",", 0xBC}, {"OemMinus", "-", 0xBD},
+        {"OemPeriod", ".", 0xBE}, {"OemQuestion", "/", 0xBF},
+        {"OemTilde", "`", 0xC0}, {"OemOpenBracket", "[", 0xDB},
+        {"OemBackslash", "\\", 0xDC}, {"OemCloseBracket", "]", 0xDD},
+        {"OemQuote", "'", 0xDE}, {"Num+", "Num+", 0x6B},
+        {"Num-", "Num-", 0x6D},
+    };
+    for (const auto& key : punctuation) {
+        CHECK(mag::describe_virtual_key(key.vk) == key.label);
+        for (std::uint32_t mods = 0; mods < 16; ++mods) {
+            const mag::HotkeyChord expected{mods, key.vk};
+            const std::string prefix = mag::describe_chord({mods, 'A'});
+            const std::string modifiers = prefix.substr(0, prefix.size() - 1);
+            mag::HotkeyChord parsed{};
+            CHECK(mag::parse_chord(modifiers + key.legacy, parsed));
+            CHECK(parsed == expected);
+            CHECK(mag::parse_chord(modifiers + key.label, parsed));
+            CHECK(parsed == expected);
+            CHECK(mag::parse_chord(mag::describe_chord(expected), parsed));
+            CHECK(parsed == expected);
+        }
+    }
+    mag::HotkeyChord plus{};
+    CHECK(mag::parse_chord("Ctrl+Alt++", plus));
+    CHECK(plus == (mag::HotkeyChord{3, 0xBB}));
+
     // The mouse buttons: what the capture stores, what the field shows, and
     // what a hand-edited file may call them.
     struct MouseName {
@@ -949,6 +981,58 @@ void test_hotkey_text() {
 // ---------------------------------------------------------------------------
 // §5.4 the ratio lock on every resize path
 // ---------------------------------------------------------------------------
+
+void test_output_edge_drag() {
+    using H = mag::ResizeHandle;
+    const RectPx origin = mk(100, 100, 500, 400);
+    const RectPx bounds = mk(-1000, -1000, 2000, 1600);
+    struct Case { H handle; mag::PointPx delta; RectPx free; RectPx locked; };
+    const Case cases[] = {
+        {H::Left, {-80, 0}, mk(20, 100, 500, 400), mk(20, 100, 500, 460)},
+        {H::Right, {80, 0}, mk(100, 100, 580, 400), mk(100, 100, 580, 460)},
+        {H::Top, {0, -60}, mk(100, 40, 500, 400), mk(100, 40, 580, 400)},
+        {H::Bottom, {0, 60}, mk(100, 100, 500, 460), mk(100, 100, 580, 460)},
+        {H::TopLeft, {-80, -60}, mk(20, 40, 500, 400), mk(20, 40, 500, 400)},
+        {H::TopRight, {80, -60}, mk(100, 40, 580, 400), mk(100, 40, 580, 400)},
+        {H::BottomLeft, {-80, 60}, mk(20, 100, 500, 460), mk(20, 100, 500, 460)},
+        {H::BottomRight, {80, 60}, mk(100, 100, 580, 460), mk(100, 100, 580, 460)},
+    };
+    for (const auto& t : cases) {
+        CHECK(mag::resize_output_rect(origin, t.handle, t.delta, false, bounds) == t.free);
+        CHECK(mag::resize_output_rect(origin, t.handle, t.delta, true, bounds) == t.locked);
+        for (bool locked : {false, true}) {
+            for (Px delta : {-100000, -280, -80, 0, 80, 100000}) {
+                const RectPx r = mag::resize_output_rect(origin, t.handle, {delta, delta}, locked, bounds);
+                CHECK(r.left >= bounds.left && r.top >= bounds.top);
+                CHECK(r.right <= bounds.right && r.bottom <= bounds.bottom);
+                CHECK(mag::width_of(r) >= mag::kMinOutputEdgePx);
+                CHECK(mag::height_of(r) >= mag::kMinOutputEdgePx);
+                CHECK(mag::handle_has(t.handle, H::Left) ? r.right == origin.right : r.left == origin.left);
+                CHECK(mag::handle_has(t.handle, H::Top) ? r.bottom == origin.bottom : r.top == origin.top);
+                if (locked) {
+                    CHECK(std::abs(mag::width_of(r) * 3 - mag::height_of(r) * 4) <= 2);
+                }
+            }
+        }
+    }
+    CHECK(mag::resize_output_rect(origin, H::Right, {-80, 0}, true, bounds) == mk(100, 100, 420, 340));
+    CHECK(mag::resize_output_rect(origin, H::Bottom, {0, -60}, true, bounds) == mk(100, 100, 420, 340));
+    const RectPx small_bounds = mk(0, 0, 600, 500);
+    CHECK(mag::resize_output_rect(origin, H::Right, {1000, 0}, true, small_bounds) == mk(100, 100, 600, 475));
+    CHECK(mag::resize_output_rect(origin, H::Bottom, {0, 1000}, true, small_bounds) == mk(100, 100, 600, 475));
+    const RectPx negative = mk(-900, -300, -500, 0);
+    CHECK(mag::resize_output_rect(negative, H::TopLeft, {-1000, -1000}, true, bounds) == mk(-1000, -375, -500, 0));
+    CHECK(mag::resize_output_rect(origin, H::None, {100, 100}, true, bounds) == origin);
+
+    RecordingBus bus;
+    mag::MagnificationController controller(bus, bounds);
+    controller.set_output_rect(mk(100, 100, 580, 460));
+    CHECK(controller.output_rect() == mk(100, 100, 580, 460));
+    CHECK(controller.current().output_size_px == (mag::SizePx{480, 360}));
+    CHECK(count_of<mag::SnapshotChanged>(bus.events) == 1);
+    CHECK_THROWS(controller.set_output_rect(mk(100, 100, 110, 110)), std::out_of_range);
+    CHECK(controller.output_rect() == mk(100, 100, 580, 460));
+}
 
 void test_ratio_lock() {
     RecordingBus bus;
@@ -1542,6 +1626,7 @@ int main() {
     test_v120_features();
     test_viewport();
     test_ratio_lock();
+    test_output_edge_drag();
     test_hotkey_text();
     test_selection_slots();
     test_interaction_state_machine();
