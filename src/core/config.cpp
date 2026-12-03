@@ -304,6 +304,32 @@ bool filter_from_text(const std::string& text, ScaleFilter& out) noexcept {
     return false;
 }
 
+const char* color_filter_name(ColorFilter f) noexcept {
+    switch (f) {
+        case ColorFilter::Normal: return "Normal";
+        case ColorFilter::Invert: return "Invert";
+        case ColorFilter::GrayHighContrast: return "GrayHighContrast";
+    }
+    return "Normal";
+}
+
+bool color_filter_from_text(const std::string& text, ColorFilter& out) noexcept {
+    if (iequals(text, "Normal") || iequals(text, "None")) {
+        out = ColorFilter::Normal;
+        return true;
+    }
+    if (iequals(text, "Invert") || iequals(text, "Inverted")) {
+        out = ColorFilter::Invert;
+        return true;
+    }
+    if (iequals(text, "GrayHighContrast") || iequals(text, "HighContrast") ||
+        iequals(text, "Grayscale")) {
+        out = ColorFilter::GrayHighContrast;
+        return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // A minimal JSON document model and reader.
 //
@@ -833,6 +859,8 @@ AppConfig AppConfig::defaults() noexcept {
     bind(config, HotkeyAction::RecallSlot3, kCas, '3');
     bind(config, HotkeyAction::RecallSlot4, kCas, '4');
     bind(config, HotkeyAction::ToggleFollowCursor, kCa, 'F');
+    // ToggleFreeze (22) and CopyMagnified (23) intentionally ship unbound so
+    // they never claim extra global hotkeys until the user binds them.
     return config;
 }
 
@@ -917,7 +945,16 @@ bool validate(AppConfig& cfg, const RectPx& virtual_desktop_px) noexcept {
     if (filter < 0 || filter > static_cast<int>(ScaleFilter::Bicubic)) {
         cfg.scale_filter = ScaleFilter::Auto;
     }
-    cfg.target_fps = clamp_int(cfg.target_fps, 15, 240);
+    if (cfg.target_fps <= 0) {
+        cfg.target_fps = kTargetFpsAuto;
+    } else {
+        cfg.target_fps = clamp_int(cfg.target_fps, 15, 360);
+    }
+    cfg.window_opacity_pct = clamp_int(cfg.window_opacity_pct, 20, 100);
+    const int cfilter = static_cast<int>(cfg.color_filter);
+    if (cfilter < 0 || cfilter > static_cast<int>(ColorFilter::GrayHighContrast)) {
+        cfg.color_filter = ColorFilter::Normal;
+    }
     return true;
 }
 
@@ -970,6 +1007,7 @@ std::string to_json(const AppConfig& cfg) {
 
     put_bool(out, "start_in_pass_through", cfg.start_in_pass_through);
     put_bool(out, "follow_cursor", cfg.follow_cursor);
+    put_bool(out, "follow_cursor_floating", cfg.follow_cursor_floating);
     put_bool(out, "edge_dwell_enabled", cfg.edge_dwell_enabled);
     put_num(out, "edge_dwell_band_px", cfg.edge_dwell_band_px);
     put_num(out, "edge_dwell_ms", cfg.edge_dwell_ms);
@@ -979,6 +1017,9 @@ std::string to_json(const AppConfig& cfg) {
     put_bool(out, "strict_compat_mode", cfg.strict_compat_mode);
     put_text(out, "scale_filter", filter_name(cfg.scale_filter));
     put_num(out, "target_fps", cfg.target_fps);
+    put_num(out, "window_opacity_pct", cfg.window_opacity_pct);
+    put_text(out, "color_filter", color_filter_name(cfg.color_filter));
+    put_bool(out, "show_crosshair", cfg.show_crosshair);
     put_bool(out, "exclude_self_from_capture", cfg.exclude_self_from_capture);
     put_bool(out, "show_border", cfg.show_border);
     put_bool(out, "show_cursor", cfg.show_cursor);
@@ -1085,6 +1126,7 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
 
         read_bool_field(root.find("start_in_pass_through"), cfg.start_in_pass_through);
         read_bool_field(root.find("follow_cursor"), cfg.follow_cursor);
+        read_bool_field(root.find("follow_cursor_floating"), cfg.follow_cursor_floating);
         read_bool_field(root.find("edge_dwell_enabled"), cfg.edge_dwell_enabled);
         read_px_field(root.find("edge_dwell_band_px"), cfg.edge_dwell_band_px);
         read_int_field(root.find("edge_dwell_ms"), cfg.edge_dwell_ms);
@@ -1104,6 +1146,21 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
             }
         }
         read_int_field(root.find("target_fps"), cfg.target_fps);
+        read_int_field(root.find("window_opacity_pct"), cfg.window_opacity_pct);
+        if (const JsonValue* value = root.find("color_filter"); value != nullptr) {
+            ColorFilter cf{};
+            if (value->kind == JsonValue::Kind::String &&
+                color_filter_from_text(value->text, cf)) {
+                cfg.color_filter = cf;
+            } else if (value->kind == JsonValue::Kind::Number) {
+                const std::int64_t index = value->number;
+                if (index >= 0 &&
+                    index <= static_cast<std::int64_t>(ColorFilter::GrayHighContrast)) {
+                    cfg.color_filter = static_cast<ColorFilter>(index);
+                }
+            }
+        }
+        read_bool_field(root.find("show_crosshair"), cfg.show_crosshair);
         read_bool_field(root.find("exclude_self_from_capture"), cfg.exclude_self_from_capture);
         read_bool_field(root.find("show_border"), cfg.show_border);
         read_bool_field(root.find("show_cursor"), cfg.show_cursor);

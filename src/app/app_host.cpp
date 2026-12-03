@@ -63,7 +63,9 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
     backends_.clear();
     backend_monitors_.clear();
     fallback_ = false;
+    failed_outputs_ = 0;
     note_.clear();
+    last_error_.clear();
     summary_.clear();
 
     // Probe each monitor independently with a short-lived session rather than
@@ -102,8 +104,10 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
                 fallback_ = true;
                 ++gdi_count;
             } catch (const std::exception& ex2) {
+                ++failed_outputs_;
                 last_error_ = ex2.what();
-                note_ += std::string("; GDI fallback also failed: ") + ex2.what();
+                note_ += std::string("; GDI fallback also failed on output ") +
+                         std::to_string(monitor.id) + ": " + ex2.what();
             }
         }
         if (backend) {
@@ -123,15 +127,23 @@ void CaptureGroup::build(const std::vector<MonitorInfoPx>& monitors) {
             summary_ = backends_.front()->backend_name();
             if (backends_.size() > 1) summary_ += " x" + std::to_string(backends_.size());
         }
+        if (failed_outputs_ > 0) {
+            summary_ += ", " + std::to_string(failed_outputs_) + " failed";
+        }
     } else {
         summary_ = "none";
     }
 
-    if (fallback_) {
+    if (failed_outputs_ > 0) {
+        ErrorReported err{};
+        err.code = 1;
+        err.text = note_.empty() ? "Capture failed on one or more outputs" : note_;
+        bus_.publish(make_event(std::move(err)));
+    } else if (fallback_) {
         ErrorReported err{};
         err.code = 1;
         err.text = "Capture switched to the GDI fallback backend";
-        bus_.publish(make_event(err));
+        bus_.publish(make_event(std::move(err)));
     }
 }
 
@@ -147,6 +159,10 @@ void CaptureGroup::start() noexcept {
             backends_[i]->start(backend_monitors_[i].id, backend_monitors_[i].monitor_rect_px);
         } catch (const std::exception& ex) {
             last_error_ = ex.what();
+            ++failed_outputs_;
+            if (!note_.empty()) note_ += "; ";
+            note_ += std::string("Capture start failed on output ") +
+                     std::to_string(backend_monitors_[i].id) + ": " + ex.what();
         }
     }
     started_ = true;
@@ -205,7 +221,7 @@ LRESULT CALLBACK AppHost::pump_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, 
         }
         if (message == WM_COMMAND) {
             const unsigned cmd = static_cast<unsigned>(LOWORD(wparam));
-            if (cmd >= TrayIcon::CmdToggle && cmd <= TrayIcon::CmdToggleFollowCursor) {
+            if (cmd >= TrayIcon::CmdToggle && cmd <= TrayIcon::CmdCopyMagnified) {
                 g_host->handle_command(cmd);
                 return 0;
             }
@@ -358,11 +374,20 @@ bool AppHost::initialize(bool start_minimized_cli) {
 
     overlay_cbs.on_drag_begin = [this, drag](PointPx cursor) {
         drag->origin_cursor = cursor;
-        drag->origin_rect = magnifier_->output_rect();
+        drag->origin_rect =
+            floating_docked_rect_.has_value() ? *floating_docked_rect_ : magnifier_->output_rect();
     };
     overlay_cbs.on_drag_update = [this, drag](PointPx cursor) {
         const Px dx = cursor.x - drag->origin_cursor.x;
         const Px dy = cursor.y - drag->origin_cursor.y;
+        if (floating_docked_rect_.has_value()) {
+            const RectPx moved{drag->origin_rect.left + dx, drag->origin_rect.top + dy,
+                               drag->origin_rect.right + dx, drag->origin_rect.bottom + dy};
+            floating_docked_rect_ = clamp_into(moved, topo_.virtual_desktop_px);
+            apply_geometry_to_window();
+            publish_snapshot();
+            return;
+        }
         magnifier_->set_output_position(
             PointPx{drag->origin_rect.left + dx, drag->origin_rect.top + dy});
         config_.output_position_auto = false;
@@ -370,6 +395,16 @@ bool AppHost::initialize(bool start_minimized_cli) {
         publish_snapshot();
     };
     overlay_cbs.on_drag_end = [this] {
+        if (floating_docked_rect_.has_value()) {
+            const SizePx sz = size_of(*floating_docked_rect_);
+            const PointPx snapped = snap_output_position_to_monitors(
+                PointPx{floating_docked_rect_->left, floating_docked_rect_->top}, sz);
+            floating_docked_rect_ =
+                RectPx{snapped.x, snapped.y, snapped.x + sz.width, snapped.y + sz.height};
+            apply_geometry_to_window();
+            publish_snapshot();
+            return;
+        }
         if (magnifier_) {
             const PointPx cur = magnifier_->output_position();
             const PointPx snapped =
@@ -432,6 +467,13 @@ bool AppHost::initialize(bool start_minimized_cli) {
         publish_snapshot();
     };
     overlay_cbs.on_position_changed = [this](PointPx) { apply_geometry_to_window(); };
+    overlay_cbs.on_context_menu = [this](PointPx screen_px) {
+        tray_.set_pass_through_checked(fsm_ && fsm_->state() == InteractionState::PassThrough);
+        tray_.set_follow_cursor_checked(config_.follow_cursor);
+        tray_.set_frozen_checked(frozen_);
+        const unsigned cmd = tray_.show_overlay_menu(screen_px.x, screen_px.y);
+        if (cmd != 0) handle_command(cmd);
+    };
 
     try {
         overlay_.create(instance_, std::move(overlay_cbs));
@@ -477,10 +519,19 @@ bool AppHost::initialize(bool start_minimized_cli) {
     ui.on_toggle_pass_through = [this] {
         set_pass_through(fsm_->state() != InteractionState::PassThrough);
     };
+    ui.on_toggle_freeze = [this] { toggle_freeze(); };
+    ui.on_copy_magnified = [this] { copy_magnified_to_clipboard(); };
     ui.on_follow_cursor_changed = [this](bool enable) { set_follow_cursor(enable); };
+    ui.on_follow_cursor_floating_changed = [this](bool enable) {
+        set_follow_cursor_floating(enable);
+    };
     ui.on_launch_at_startup_changed = [this](bool enable) { set_launch_at_startup_pref(enable); };
     ui.on_start_minimized_changed = [this](bool enable) { set_start_minimized_pref(enable); };
+    ui.on_start_in_pass_through_changed = [this](bool enable) {
+        set_start_in_pass_through_pref(enable);
+    };
     ui.on_shape_changed = [this](SelectionShape shape) { set_shape(shape); };
+    ui.on_corner_radius_changed = [this](Px radius) { set_corner_radius(radius); };
     ui.on_selection_slot = [this](int index) { recall_selection_slot(index); };
     ui.on_save_selection = [this] { save_selection_slot(); };
     ui.on_factor_changed = [this](Q16 factor) { set_factor(factor); };
@@ -499,6 +550,7 @@ bool AppHost::initialize(bool start_minimized_cli) {
         publish_snapshot();
         save_config();
     };
+    ui.on_opacity_changed = [this](int pct) { set_opacity_pct(pct); };
     ui.on_output_position_changed = [this](PointPx p) {
         config_.output_position_auto = false;
         if (magnifier_) magnifier_->set_output_position(p);
@@ -538,6 +590,9 @@ bool AppHost::initialize(bool start_minimized_cli) {
         if (render_) render_->set_filter(filter);
         save_config();
     };
+    ui.on_target_fps_changed = [this](int fps) { set_target_fps(fps); };
+    ui.on_color_filter_changed = [this](ColorFilter cf) { set_color_filter(cf); };
+    ui.on_show_crosshair_changed = [this](bool show) { set_show_crosshair(show); };
     ui.on_restore_defaults = [this] { restore_defaults(); };
     ui.on_save_config = [this] {
         save_config();
@@ -550,10 +605,12 @@ bool AppHost::initialize(bool start_minimized_cli) {
     ui.on_exclude_from_capture_changed = [this](bool enable) {
         config_.exclude_self_from_capture = enable;
         exclude_from_capture_active_ = overlay_.exclude_from_capture(enable);
+        if (render_) render_->set_exclude_from_capture(enable);
         save_config();
     };
     ui.on_show_border_changed = [this](bool show) {
         config_.show_border = show;
+        if (render_) render_->set_show_border(show);
         save_config();
     };
     ui.on_show_cursor_changed = [this](bool show) {
@@ -579,17 +636,12 @@ bool AppHost::initialize(bool start_minimized_cli) {
         ui_dirty_ = true;
     };
 
-    try {
-        control_.create(instance_, std::move(ui), [] {});
-    } catch (const std::exception& ex) {
-        last_error_ = std::string("settings window creation failed: ") + ex.what();
-        return false;
-    }
-
     // --- host window: control pump, tray owner and display-change receiver ---
     // A real but never-shown top-level window, not a message-only one: WM_TIMER
     // and the tray callback would reach either, but WM_DISPLAYCHANGE is
-    // broadcast only to top-level windows.
+    // broadcast only to top-level windows. Created before MagControlWindow so
+    // the tray and command pump are already alive the instant the settings
+    // window appears (including silent --minimized launches).
     {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
@@ -606,6 +658,18 @@ bool AppHost::initialize(bool start_minimized_cli) {
         tray_.create(pump_hwnd_, instance_, tr(Str::TrayTooltip));
         tray_.set_follow_cursor_checked(config_.follow_cursor);
         tray_.set_visible(true);
+    }
+
+    // Apply initial overlay geometry before creating the settings window so
+    // MagOverlayWindow never remains at its 120x120 creation placeholder while
+    // waiting for the first WM_TIMER tick.
+    apply_geometry_to_window();
+
+    try {
+        control_.create(instance_, std::move(ui), [] {});
+    } catch (const std::exception& ex) {
+        last_error_ = std::string("settings window creation failed: ") + ex.what();
+        return false;
     }
 
     if (config_.follow_cursor) {
@@ -734,6 +798,39 @@ void AppHost::pump_events() {
     bus_.drain(256);
     bus_.set_handler(nullptr, nullptr);
 
+    // Consume any freeze-capture failure reported by the render thread.
+    if (pending_freeze_failed_.exchange(false, std::memory_order_acq_rel)) {
+        if (frozen_) {
+            set_frozen(false);
+        }
+        notice_ = Notice{Str::FreezeFailed};
+        refresh_status();
+        ui_dirty_ = true;
+    }
+
+    // Consume any completed clipboard copy result produced on the render thread.
+    {
+        PendingCopyResult copy_res{};
+        {
+            std::lock_guard<std::mutex> lock(copy_result_mutex_);
+            if (pending_copy_result_.ready) {
+                copy_res = pending_copy_result_;
+                pending_copy_result_.ready = false;
+            }
+        }
+        if (copy_res.ready) {
+            if (copy_res.ok) {
+                notice_ = Notice{Str::CopiedToClipboard,
+                                 "(" + std::to_string(copy_res.width) + "x" +
+                                     std::to_string(copy_res.height) + ")"};
+            } else {
+                notice_ = Notice{Str::CopyFailed};
+            }
+            refresh_status();
+            ui_dirty_ = true;
+        }
+    }
+
     LARGE_INTEGER counter{};
     LARGE_INTEGER frequency{};
     ::QueryPerformanceCounter(&counter);
@@ -799,8 +896,22 @@ void AppHost::handle_event(const AppEvent& event) {
                 if (payload.value != InteractionState::Off) {
                     working_set_trimmed_ = false;
                     ever_started_ = true;
+                } else {
+                    floating_docked_rect_.reset();
                 }
+                if ((payload.value == InteractionState::PassThrough ||
+                     payload.value == InteractionState::EdgeArmed) &&
+                    config_.follow_cursor && config_.follow_cursor_floating &&
+                    !floating_docked_rect_.has_value()) {
+                    floating_docked_rect_ = overlay_.window_rect_px();
+                }
+                tray_.set_pass_through_checked(payload.value == InteractionState::PassThrough);
                 overlay_.apply_interaction_state(payload.value);
+                if (payload.value == InteractionState::EdgeArmed && config_.follow_cursor &&
+                    config_.follow_cursor_floating && floating_docked_rect_.has_value()) {
+                    apply_geometry_to_window();
+                }
+                sync_edge_zone();
                 sync_cursor_tracking();
                 mirror_config_from_controllers();
                 publish_snapshot();
@@ -823,12 +934,26 @@ void AppHost::handle_event(const AppEvent& event) {
                     (st == InteractionState::PassThrough || st == InteractionState::EdgeArmed)) {
                     const int threshold =
                         config_.edge_dwell_enabled ? config_.edge_dwell_ms : (1 << 30);
+                    if (st == InteractionState::PassThrough && config_.edge_dwell_enabled &&
+                        config_.follow_cursor && config_.follow_cursor_floating &&
+                        payload.dwell_ms >= static_cast<std::uint64_t>(threshold)) {
+                        // A moving lens cannot provide a stable border to dwell
+                        // on. In this sub-mode use the active work-area edge as
+                        // the recovery gesture, then put the lens under the
+                        // parked cursor so the user can click it to resume.
+                        follow_cursor_px_ = payload.cursor_px;
+                        have_follow_cursor_ = true;
+                        floating_docked_rect_ = floating_rect_for_cursor(payload.cursor_px, true);
+                    }
                     fsm_->on_edge_dwell(payload.dwell_ms, threshold);
                 }
-                if (config_.follow_cursor && st != InteractionState::Off &&
+                if (config_.follow_cursor && !frozen_ && st != InteractionState::Off &&
                     (!have_follow_cursor_ || payload.cursor_px != follow_cursor_px_)) {
                     follow_cursor_px_ = payload.cursor_px;
                     have_follow_cursor_ = true;
+                    if (floating_lens_active()) {
+                        apply_geometry_to_window();
+                    }
                     publish_snapshot();
                     // Do not force 60 Hz settings-window repaints on every
                     // cursor move; pump_events()'s 2 Hz tick refreshes the
@@ -888,7 +1013,7 @@ void AppHost::handle_hotkey(HotkeyAction action) {
                                static_cast<std::size_t>(HotkeyAction::Preset1);
             try {
                 config_.factor_q16 = magnifier_->select_preset(index);
-                if (!config_.follow_cursor && selection_) {
+                if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
                     magnifier_->fit_output_to_selection(selection_->current());
                 }
                 config_.output_size_px = magnifier_->current().output_size_px;
@@ -938,6 +1063,12 @@ void AppHost::handle_hotkey(HotkeyAction action) {
         case HotkeyAction::ToggleFollowCursor:
             set_follow_cursor(!config_.follow_cursor);
             break;
+        case HotkeyAction::ToggleFreeze:
+            toggle_freeze();
+            break;
+        case HotkeyAction::CopyMagnified:
+            copy_magnified_to_clipboard();
+            break;
         case HotkeyAction::Count:
             break;
     }
@@ -953,6 +1084,12 @@ void AppHost::handle_command(unsigned command) {
         case TrayIcon::CmdToggleFollowCursor:
             set_follow_cursor(!config_.follow_cursor);
             break;
+        case TrayIcon::CmdToggleFreeze:
+            toggle_freeze();
+            break;
+        case TrayIcon::CmdCopyMagnified:
+            copy_magnified_to_clipboard();
+            break;
         case TrayIcon::CmdCycleShape: cycle_shape(); break;
         case TrayIcon::CmdSettings:
             control_.show();
@@ -960,12 +1097,29 @@ void AppHost::handle_command(unsigned command) {
             break;
         case TrayIcon::CmdReloadConfig:
             load_config_or_defaults();
+            if (!config_.follow_cursor || !config_.follow_cursor_floating) {
+                floating_docked_rect_.reset();
+            }
             tray_.set_follow_cursor_checked(config_.follow_cursor);
+            if (selection_) {
+                selection_->set(SelectionConfig{config_.selection_bounds_px,
+                                                config_.selection_shape,
+                                                config_.selection_corner_radius_px});
+            }
             if (render_) {
+                render_->set_filter(config_.scale_filter);
+                render_->set_target_fps(effective_target_fps());
+                render_->set_show_border(config_.show_border);
+                render_->set_opacity_pct(config_.window_opacity_pct);
+                render_->set_color_filter(config_.color_filter);
+                render_->set_show_crosshair(config_.show_crosshair);
                 render_->set_show_cursor(config_.show_cursor);
                 render_->set_scale_cursor(config_.scale_cursor);
+                render_->set_exclude_from_capture(config_.exclude_self_from_capture);
             }
+            overlay_.exclude_from_capture(config_.exclude_self_from_capture);
             sync_cursor_tracking();
+            apply_geometry_to_window();
             publish_snapshot();
             refresh_status();
             ui_dirty_ = true;
@@ -988,15 +1142,14 @@ void AppHost::toggle_magnifier() {
             }
         }
         fsm_->request_toggle();
+        apply_geometry_to_window();
     } else {
+        set_frozen(false);
+        floating_docked_rect_.reset();
         fsm_->request_close();
     }
-    if (input_) {
-        const bool live = fsm_->state() != InteractionState::Off;
-        input_->set_edge_zone(live ? std::optional<RectPx>(overlay_.window_rect_px())
-                                   : std::nullopt,
-                              scaled_dwell_band(), live && config_.edge_dwell_enabled);
-    }
+    tray_.set_pass_through_checked(fsm_->state() == InteractionState::PassThrough);
+    sync_edge_zone();
     sync_cursor_tracking();
     publish_snapshot();
     refresh_status();
@@ -1007,13 +1160,32 @@ void AppHost::set_pass_through(bool enable) {
     if (!fsm_) return;
     if (fsm_->state() == InteractionState::Off) {
         if (!enable) return;
+        if (config_.follow_cursor) {
+            POINT raw{};
+            if (::GetCursorPos(&raw) != FALSE) {
+                follow_cursor_px_ = PointPx{raw.x, raw.y};
+                have_follow_cursor_ = true;
+            }
+        }
         fsm_->request_toggle();
+        apply_geometry_to_window();
+    }
+    if (enable && config_.follow_cursor && config_.follow_cursor_floating) {
+        // Preserve a valid docked rectangle as PassThrough begins. Cursor
+        // samples resume moving it; edge dwell temporarily docks it for recovery.
+        floating_docked_rect_ = overlay_.window_rect_px();
     }
     fsm_->request_pass_through(enable);
-    if (input_) {
-        input_->set_edge_zone(overlay_.window_rect_px(), scaled_dwell_band(),
-                              config_.edge_dwell_enabled && enable);
+    tray_.set_pass_through_checked(fsm_->state() == InteractionState::PassThrough);
+    if (!enable && floating_lens_active()) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            follow_cursor_px_ = PointPx{raw.x, raw.y};
+            have_follow_cursor_ = true;
+        }
+        apply_geometry_to_window();
     }
+    sync_edge_zone();
     sync_cursor_tracking();
     publish_snapshot();
     refresh_status();
@@ -1028,12 +1200,32 @@ void AppHost::set_follow_cursor(bool enable, bool persist) {
             follow_cursor_px_ = PointPx{raw.x, raw.y};
             have_follow_cursor_ = true;
         }
+    } else {
+        floating_docked_rect_.reset();
     }
     tray_.set_follow_cursor_checked(enable);
     sync_cursor_tracking();
+    apply_geometry_to_window();
     publish_snapshot();
     refresh_status();
     if (persist) save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_follow_cursor_floating(bool enable) {
+    config_.follow_cursor_floating = enable;
+    if (enable && config_.follow_cursor) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            follow_cursor_px_ = PointPx{raw.x, raw.y};
+            have_follow_cursor_ = true;
+        }
+    } else {
+        floating_docked_rect_.reset();
+    }
+    apply_geometry_to_window();
+    publish_snapshot();
+    save_config();
     ui_dirty_ = true;
 }
 
@@ -1058,9 +1250,190 @@ void AppHost::set_start_minimized_pref(bool enable) {
     ui_dirty_ = true;
 }
 
+void AppHost::set_start_in_pass_through_pref(bool enable) {
+    config_.start_in_pass_through = enable;
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_frozen(bool enable) {
+    if (enable && (!fsm_ || fsm_->state() == InteractionState::Off)) {
+        return;
+    }
+    if (frozen_ == enable) return;
+    pending_freeze_failed_.store(false, std::memory_order_relaxed);
+    if (notice_.id == Str::FreezeFailed) notice_ = Notice{};
+    if (enable && config_.follow_cursor && config_.follow_cursor_floating) {
+        floating_docked_rect_ = overlay_.window_rect_px();
+    }
+    frozen_ = enable;
+    tray_.set_frozen_checked(enable);
+    if (render_) render_->set_frozen(enable);
+    if (!enable && floating_lens_active()) {
+        POINT raw{};
+        if (::GetCursorPos(&raw) != FALSE) {
+            follow_cursor_px_ = PointPx{raw.x, raw.y};
+            have_follow_cursor_ = true;
+        }
+        apply_geometry_to_window();
+    }
+    sync_cursor_tracking();
+    refresh_status();
+    ui_dirty_ = true;
+}
+
+void AppHost::toggle_freeze() {
+    if (!fsm_ || fsm_->state() == InteractionState::Off) return;
+    set_frozen(!frozen_);
+}
+
+void AppHost::copy_magnified_to_clipboard() {
+    if (!fsm_ || fsm_->state() == InteractionState::Off || !render_) {
+        notice_ = Notice{Str::CopyNeedActive};
+        refresh_status();
+        ui_dirty_ = true;
+        return;
+    }
+    render_->request_copy_to_clipboard([this](bool ok, int width, int height) {
+        {
+            std::lock_guard<std::mutex> lock(copy_result_mutex_);
+            pending_copy_result_.ready = true;
+            pending_copy_result_.ok = ok;
+            pending_copy_result_.width = width;
+            pending_copy_result_.height = height;
+        }
+        ui_dirty_ = true;
+    });
+}
+
+void AppHost::set_corner_radius(Px radius) {
+    if (!selection_) return;
+    selection_->set_corner_radius(radius);
+    config_.selection_corner_radius_px = selection_->current().corner_radius_px;
+    publish_snapshot();
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_target_fps(int fps) {
+    if (fps <= 0) {
+        config_.target_fps = kTargetFpsAuto;
+    } else {
+        config_.target_fps = std::clamp(fps, 15, 360);
+    }
+    sync_target_fps();
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_opacity_pct(int pct) {
+    config_.window_opacity_pct = std::clamp(pct, 20, 100);
+    if (render_) render_->set_opacity_pct(config_.window_opacity_pct);
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_color_filter(ColorFilter filter) {
+    config_.color_filter = filter;
+    if (render_) render_->set_color_filter(filter);
+    save_config();
+    ui_dirty_ = true;
+}
+
+void AppHost::set_show_crosshair(bool enable) {
+    config_.show_crosshair = enable;
+    if (render_) render_->set_show_crosshair(enable);
+    save_config();
+    ui_dirty_ = true;
+}
+
+int AppHost::effective_target_fps() const noexcept {
+    if (config_.target_fps > 0) {
+        return std::clamp(config_.target_fps, 15, 360);
+    }
+    const MonitorInfoPx* mon = nullptr;
+    if (floating_lens_active() && have_follow_cursor_) {
+        mon = topo_.monitor_at(follow_cursor_px_);
+    } else if (floating_docked_rect_.has_value()) {
+        const RectPx docked = *floating_docked_rect_;
+        mon = topo_.monitor_at(
+            PointPx{docked.left + width_of(docked) / 2, docked.top + height_of(docked) / 2});
+    } else if (magnifier_) {
+        const RectPx out = magnifier_->output_rect();
+        mon = topo_.monitor_at(
+            PointPx{out.left + width_of(out) / 2, out.top + height_of(out) / 2});
+    }
+    if (!mon) mon = topo_.primary();
+    const int hz = (mon && mon->refresh_hz >= 15) ? static_cast<int>(mon->refresh_hz) : 60;
+    return std::clamp(hz, 15, 360);
+}
+
+void AppHost::sync_target_fps() {
+    if (render_) render_->set_target_fps(effective_target_fps());
+}
+
+bool AppHost::floating_lens_active() const noexcept {
+    // Follow the cursor in both normal interaction and click-through. EdgeArmed
+    // and Freeze hold the lens still so its recovery affordance remains usable.
+    const InteractionState state = fsm_ ? fsm_->state() : InteractionState::Off;
+    return config_.follow_cursor && config_.follow_cursor_floating && fsm_ &&
+           (state == InteractionState::Interactive || state == InteractionState::PassThrough) &&
+           !frozen_;
+}
+
+RectPx AppHost::floating_rect_for_cursor(PointPx cursor, bool attach_to_cursor) const {
+    const MonitorInfoPx* mon = topo_.monitor_at(cursor);
+    if (!mon) mon = topo_.primary();
+    const RectPx work =
+        (mon && !is_empty(mon->work_rect_px)) ? mon->work_rect_px : topo_.virtual_desktop_px;
+    if (attach_to_cursor) {
+        return compute_floating_lens_docked_rect(cursor, magnifier_->current().output_size_px,
+                                                work);
+    }
+    const Px offset = static_cast<Px>(::MulDiv(24, static_cast<int>(mon ? mon->dpi : 96u), 96));
+    return compute_floating_lens_rect(cursor, magnifier_->current().output_size_px, work, offset);
+}
+
+void AppHost::sync_edge_zone() {
+    if (!input_ || !fsm_) return;
+    const InteractionState st = fsm_->state();
+    const bool want_enabled =
+        (st == InteractionState::PassThrough || st == InteractionState::EdgeArmed) &&
+        config_.edge_dwell_enabled;
+    std::optional<RectPx> want_zone;
+    if (want_enabled) {
+        if ((st == InteractionState::PassThrough || st == InteractionState::EdgeArmed) &&
+            config_.follow_cursor && config_.follow_cursor_floating && !frozen_ &&
+            have_follow_cursor_) {
+            const MonitorInfoPx* mon = topo_.monitor_at(follow_cursor_px_);
+            if (!mon) mon = topo_.primary();
+            const RectPx work =
+                (mon && !is_empty(mon->work_rect_px)) ? mon->work_rect_px
+                                                       : topo_.virtual_desktop_px;
+            want_zone = work;
+        } else {
+            want_zone = overlay_.window_rect_px();
+        }
+    }
+    const Px want_band = scaled_dwell_band();
+
+    // Avoid calling InputThread::set_edge_zone() when nothing changed, because
+    // set_edge_zone() resets the active dwell timer and would disarm EdgeArmed
+    // or prevent dwell from reaching the threshold.
+    if (have_edge_zone_synced_ && want_enabled == last_edge_enabled_ &&
+        want_band == last_edge_band_ && want_zone == last_edge_zone_) {
+        return;
+    }
+    have_edge_zone_synced_ = true;
+    last_edge_enabled_ = want_enabled;
+    last_edge_band_ = want_band;
+    last_edge_zone_ = want_zone;
+    input_->set_edge_zone(want_zone, want_band, want_enabled);
+}
+
 void AppHost::sync_cursor_tracking() {
     const bool live = fsm_ && fsm_->state() != InteractionState::Off;
-    const bool active = live && config_.follow_cursor;
+    const bool active = live && config_.follow_cursor && !frozen_;
     if (input_) {
         input_->set_cursor_tracking(active);
     }
@@ -1111,10 +1484,10 @@ void AppHost::set_factor(Q16 factor) {
     } catch (const std::out_of_range&) {
         return;
     }
-    // The factor is what the user asked for, so the window is refitted to it in
-    // fixed-selection mode. In Follow Cursor (Lens) mode the window stays its
-    // current size and zooms in place around the cursor.
-    if (!config_.follow_cursor && selection_) {
+    // Fixed-region mode and Floating Lens keep the selected source aperture
+    // fully visible at the requested factor. Fixed-window Follow Cursor keeps
+    // its output size stable while changing only the sampled source location.
+    if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
         magnifier_->fit_output_to_selection(selection_->current());
     }
     config_.factor_q16 = magnifier_->current().factor_q16;
@@ -1128,7 +1501,7 @@ void AppHost::set_factor(Q16 factor) {
 void AppHost::step_factor(int steps) {
     if (!magnifier_) return;
     magnifier_->step_factor(steps);
-    if (!config_.follow_cursor && selection_) {
+    if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
         magnifier_->fit_output_to_selection(selection_->current());
     }
     config_.factor_q16 = magnifier_->current().factor_q16;
@@ -1167,6 +1540,7 @@ void AppHost::commit_selection(const SelectionConfig& sel) {
     // Cursor mode so the user immediately sees the region they just chose.
     if (config_.follow_cursor) {
         config_.follow_cursor = false;
+        floating_docked_rect_.reset();
         tray_.set_follow_cursor_checked(false);
         sync_cursor_tracking();
     }
@@ -1261,6 +1635,7 @@ void AppHost::restore_defaults() {
         set_launch_at_startup(false);
     }
     tray_.set_follow_cursor_checked(false);
+    floating_docked_rect_.reset();
     sync_cursor_tracking();
 
     if (selection_) {
@@ -1286,8 +1661,14 @@ void AppHost::restore_defaults() {
                                               : topo_.virtual_desktop_px);
     }
     reregister_hotkeys();
+    set_frozen(false);
     if (render_) {
         render_->set_filter(config_.scale_filter);
+        render_->set_target_fps(effective_target_fps());
+        render_->set_show_border(config_.show_border);
+        render_->set_opacity_pct(config_.window_opacity_pct);
+        render_->set_color_filter(config_.color_filter);
+        render_->set_show_crosshair(config_.show_crosshair);
         render_->set_show_cursor(config_.show_cursor);
         render_->set_scale_cursor(config_.scale_cursor);
     }
@@ -1421,6 +1802,14 @@ void AppHost::on_topology_changed() {
     }
     if (is_empty(topo_.virtual_desktop_px)) return;
 
+    if (floating_docked_rect_.has_value()) {
+        const SizePx sz = size_of(*floating_docked_rect_);
+        const PointPx snapped = snap_output_position_to_monitors(
+            PointPx{floating_docked_rect_->left, floating_docked_rect_->top}, sz);
+        floating_docked_rect_ =
+            RectPx{snapped.x, snapped.y, snapped.x + sz.width, snapped.y + sz.height};
+    }
+
     if (selection_) {
         selection_->set_virtual_bounds(topo_.virtual_desktop_px);
         SelectionConfig cur = selection_->current();
@@ -1451,6 +1840,8 @@ void AppHost::on_topology_changed() {
     // rebuilt. Replacing the backends first left the render loop calling
     // acquire() on freed backends -- an access violation on every live
     // display-mode change with the magnifier on.
+    frozen_ = false;
+    tray_.set_frozen_checked(false);
     if (render_) render_->request_stop();
     if (render_thread_.joinable()) render_thread_.join();
 
@@ -1471,8 +1862,19 @@ void AppHost::start_render_thread() {
     cfg.hwnd = overlay_.hwnd();
     cfg.virtual_desktop_px = topo_.virtual_desktop_px;
     cfg.captures = captures_ ? captures_->raw() : std::vector<ICaptureBackend*>{};
-    cfg.target_fps = config_.target_fps;
+    cfg.expected_outputs.reserve(topo_.monitors.size());
+    for (const auto& mon : topo_.monitors) {
+        cfg.expected_outputs.push_back(OutputRectPx{mon.id, mon.monitor_rect_px});
+    }
+    cfg.on_freeze_failed = [this]() {
+        pending_freeze_failed_.store(true, std::memory_order_release);
+        ui_dirty_ = true;
+    };
+    cfg.target_fps = effective_target_fps();
     cfg.filter = config_.scale_filter;
+    cfg.window_opacity_pct = config_.window_opacity_pct;
+    cfg.color_filter = config_.color_filter;
+    cfg.show_crosshair = config_.show_crosshair;
     cfg.show_border = config_.show_border;
     cfg.show_cursor = config_.show_cursor;
     cfg.scale_cursor = config_.scale_cursor;
@@ -1555,12 +1957,47 @@ void AppHost::publish_snapshot() {
 
 void AppHost::apply_geometry_to_window() {
     if (!magnifier_) return;
+    if (floating_lens_active()) {
+        PointPx cur = follow_cursor_px_;
+        if (!have_follow_cursor_) {
+            POINT raw{};
+            if (::GetCursorPos(&raw) != FALSE) {
+                cur = PointPx{raw.x, raw.y};
+                follow_cursor_px_ = cur;
+                have_follow_cursor_ = true;
+            }
+        }
+        const RectPx floating_rect = floating_rect_for_cursor(cur, false);
+        floating_docked_rect_ = floating_rect;
+        overlay_.apply_geometry(floating_rect);
+        // Do NOT overwrite config_.output_position_px so disabling Floating Lens
+        // restores the user's fixed window position losslessly.
+        sync_target_fps();
+        sync_edge_zone();
+        return;
+    }
+    // Floating Lens is enabled but temporarily paused (EdgeArmed / Frozen):
+    // keep the window pinned at its docked location (applying any size change
+    // in place) and keep the edge zone synced to that exact rectangle.
+    if (config_.follow_cursor && config_.follow_cursor_floating && fsm_ &&
+        fsm_->state() != InteractionState::Off && floating_docked_rect_.has_value()) {
+        const SizePx sz = magnifier_->current().output_size_px;
+        RectPx pinned = *floating_docked_rect_;
+        if (width_of(pinned) != sz.width || height_of(pinned) != sz.height) {
+            const PointPx center{pinned.left + width_of(pinned) / 2,
+                                 pinned.top + height_of(pinned) / 2};
+            pinned = clamp_into(center_rect_on(sz, center), topo_.virtual_desktop_px);
+            floating_docked_rect_ = pinned;
+        }
+        overlay_.apply_geometry(pinned);
+        sync_target_fps();
+        sync_edge_zone();
+        return;
+    }
     overlay_.apply_geometry(magnifier_->output_rect());
     config_.output_position_px = magnifier_->output_position();
-    if (input_) {
-        input_->set_edge_zone(overlay_.window_rect_px(), scaled_dwell_band(),
-                              config_.edge_dwell_enabled);
-    }
+    sync_target_fps();
+    sync_edge_zone();
 }
 
 void AppHost::refresh_status() {
@@ -1583,11 +2020,25 @@ void AppHost::refresh_status() {
         if (notice_.id != Str::Count) status_text_ += tr_utf8(notice_.id);
         if (!notice_.detail_first) status_text_ += notice_.detail;
     }
-    // The exact HRESULT is what turns "capture is broken" into something
-    // actionable, so the backend's own words belong on screen too.
-    if (captures_ && captures_->using_fallback() && !captures_->last_error().empty()) {
-        if (!status_text_.empty()) status_text_ += "   ";
-        status_text_ += "DXGI: " + captures_->last_error();
+    // The exact HRESULT / probe diagnostic is what turns "capture is broken"
+    // into something actionable, so surface it both on GDI fallback and when
+    // one or more outputs failed both DXGI and GDI completely.
+    if (captures_) {
+        if (captures_->has_failures()) {
+            const std::string& diag =
+                !captures_->note().empty() ? captures_->note() : captures_->last_error();
+            if (!diag.empty() && status_text_.find(diag) == std::string::npos) {
+                if (!status_text_.empty()) status_text_ += "   ";
+                status_text_ += diag;
+            }
+        } else if (captures_->using_fallback()) {
+            const std::string& diag =
+                !captures_->note().empty() ? captures_->note() : captures_->last_error();
+            if (!diag.empty() && status_text_.find(diag) == std::string::npos) {
+                if (!status_text_.empty()) status_text_ += "   ";
+                status_text_ += "DXGI: " + diag;
+            }
+        }
     }
 
     // The frame counters stay available behind MAG_DIAG=1: "0 fps" alone cannot
@@ -1626,7 +2077,7 @@ void AppHost::push_ui_state() {
     control_.sync(config_, fsm_->state(), stats, active_selection_for_render().bounds_px,
                   magnifier_->output_rect(), status_text_,
                   captures_ ? captures_->backend_summary() : "none",
-                  captures_ && captures_->using_fallback());
+                  captures_ && captures_->using_fallback(), frozen_);
 }
 
 void AppHost::mirror_config_from_controllers() {

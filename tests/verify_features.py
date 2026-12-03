@@ -18,15 +18,25 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "build" / "magnifier.exe"
 CONFIG = Path(os.environ.get("APPDATA", "")) / "Magnifier" / "config.json"
 OUT = ROOT / "build" / "features"
+TEST_PIDS: list[int] = []
 
 u = ctypes.WinDLL("user32", use_last_error=True)
-k = ctypes.WinDLL("kernel32")
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+k.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+k.CreateToolhelp32Snapshot.restype = wt.HANDLE
+k.CloseHandle.argtypes = [wt.HANDLE]
+k.CloseHandle.restype = wt.BOOL
+k.Process32FirstW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+k.Process32FirstW.restype = wt.BOOL
+k.Process32NextW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+k.Process32NextW.restype = wt.BOOL
 
 WM_HOTKEY = 0x0312
 BASE = 0x4000
@@ -210,7 +220,42 @@ def tap(vk):
         time.sleep(0.08)
 
 
-def main() -> int:
+def find_running_magnifiers() -> list[int]:
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wt.DWORD),
+            ("cntUsage", wt.DWORD),
+            ("th32ProcessID", wt.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wt.DWORD),
+            ("cntThreads", wt.DWORD),
+            ("th32ParentProcessID", wt.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wt.DWORD),
+            ("szExeFile", wt.WCHAR * 260),
+        ]
+
+    snap = k.CreateToolhelp32Snapshot(0x2, 0)
+    invalid = ctypes.c_void_p(-1).value
+    if not snap or snap == invalid:
+        return []
+    pids = []
+    entry = PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(entry)
+    try:
+        if k.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                if entry.szExeFile.casefold() in {"magnifier.exe", "screenmagnifier.exe"}:
+                    pids.append(int(entry.th32ProcessID))
+                entry.dwSize = ctypes.sizeof(entry)
+                if not k.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        k.CloseHandle(snap)
+    return pids
+
+
+def _run_feature_checks() -> int:
     if CONFIG.exists():
         CONFIG.unlink()          # a clean default run
     failures = 0
@@ -220,6 +265,7 @@ def main() -> int:
     print(f"primary work area: {work.right - work.left}x{work.bottom - work.top}")
 
     p = subprocess.Popen([str(EXE)], cwd=str(ROOT))
+    TEST_PIDS.append(p.pid)
     for _ in range(80):
         time.sleep(0.25)
         if p.poll() is not None:
@@ -1113,6 +1159,7 @@ def main() -> int:
     print("\n[15] a corrupt config file says so, and heals")
     CONFIG.write_text("{ this is not json", encoding="utf-8")
     p2 = subprocess.Popen([str(EXE)], cwd=str(ROOT))
+    TEST_PIDS.append(p2.pid)
     try:
         for _ in range(80):
             time.sleep(0.25)
@@ -1149,8 +1196,84 @@ def main() -> int:
             p2.terminate()
 
     print("\n" + "=" * 50)
-    print("PASS" if failures == 0 else f"FAIL: {failures} problem(s)")
+    print(f"feature assertions complete ({failures} failure(s))")
     return failures
+
+
+def main() -> int:
+    if not EXE.exists():
+        print(f"error: {EXE} not found; run ./build.sh release first")
+        return 1
+    existing = find_running_magnifiers()
+    if existing:
+        print(f"error: magnifier.exe is already running (PIDs {existing}); close it before testing")
+        return 1
+
+    try:
+        backup_cfg = CONFIG.read_bytes() if CONFIG.exists() else None
+    except OSError as exc:
+        print(f"error: cannot preserve {CONFIG}: {exc}")
+        return 1
+    orig_cursor = wt.POINT()
+    if not u.GetCursorPos(ctypes.byref(orig_cursor)):
+        print("error: cannot preserve original cursor position; no test changes made")
+        return 1
+
+    failures = 0
+    try:
+        try:
+            failures = _run_feature_checks()
+        except Exception as exc:  # noqa: BLE001
+            print(f"feature test raised an exception: {exc}")
+            traceback.print_exc()
+            failures = max(failures, 1)
+    finally:
+        for pid in TEST_PIDS:
+            subprocess.run(
+                ["taskkill", "/F", "/PID", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        time.sleep(0.3)
+        remaining = find_running_magnifiers()
+        no_processes = not remaining
+        print(f"[{ 'PASS' if no_processes else 'FAIL' }] no magnifier test process remains"
+              + (f" -- PIDs={remaining}" if remaining else ""))
+        if not no_processes:
+            failures += 1
+
+        cursor_ok = bool(u.SetCursorPos(orig_cursor.x, orig_cursor.y))
+        actual_cursor = wt.POINT()
+        cursor_ok = cursor_ok and bool(u.GetCursorPos(ctypes.byref(actual_cursor)))
+        cursor_ok = cursor_ok and (actual_cursor.x, actual_cursor.y) == (
+            orig_cursor.x, orig_cursor.y
+        )
+        print(f"[{ 'PASS' if cursor_ok else 'FAIL' }] original cursor position restored"
+              f" -- expected=({orig_cursor.x},{orig_cursor.y})"
+              f" actual=({actual_cursor.x},{actual_cursor.y})")
+        if not cursor_ok:
+            failures += 1
+
+        try:
+            if backup_cfg is None:
+                if CONFIG.exists():
+                    CONFIG.unlink()
+                config_ok = not CONFIG.exists()
+            else:
+                CONFIG.parent.mkdir(parents=True, exist_ok=True)
+                CONFIG.write_bytes(backup_cfg)
+                config_ok = CONFIG.read_bytes() == backup_cfg
+        except OSError as exc:
+            config_ok = False
+            print(f"config restoration error: {exc}")
+        print(f"[{ 'PASS' if config_ok else 'FAIL' }] original config.json state restored")
+        if not config_ok:
+            failures += 1
+
+    print("\n" + "=" * 50)
+    print("PASS" if failures == 0 else f"FAIL: {failures} problem(s)")
+    return 0 if failures == 0 else 1
 
 
 if __name__ == "__main__":

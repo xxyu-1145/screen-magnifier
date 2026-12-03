@@ -557,6 +557,18 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
 
+        case WM_RBUTTONUP:
+        case WM_NCRBUTTONUP: {
+            if (!dragging_ && !transparent_.load(std::memory_order_relaxed) &&
+                callbacks_.on_context_menu) {
+                POINT screen{coord_x(lp), coord_y(lp)};
+                if (msg == WM_RBUTTONUP && !ClientToScreen(hwnd, &screen)) break;
+                callbacks_.on_context_menu(PointPx{screen.x, screen.y});
+                return 0;
+            }
+            break;
+        }
+
         case WM_CAPTURECHANGED:
             if (dragging_ && reinterpret_cast<HWND>(lp) != hwnd) end_drag();
             break;

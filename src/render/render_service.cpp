@@ -90,6 +90,7 @@ cbuffer Params : register(b0)
     float4 shape_params;  // x=shape id, y=corner radius px, z=border px, w=bicubic flag
     float4 viewport_size; // x=client width, y=client height
     float4 style;         // rgb=border colour, a=border enabled
+    float4 effects;       // x=opacity (0.2..1.0), y=color filter (0/1/2), z=crosshair (0/1), w=unused
 };
 
 Texture2D    g_source : register(t0);
@@ -176,12 +177,42 @@ float4 PS(VSOut i) : SV_Target
     if (shape_params.w > 1.5)
     {
         float4 cur = g_source.Sample(g_sampler, i.uv);
-        return cur * coverage;
+        return cur * (coverage * effects.x);
     }
 
     float3 rgb = g_source.Sample(g_sampler, i.uv).rgb;
     if (shape_params.w > 0.5)
         rgb = SampleSmoothed(i.uv);
+
+    // Optional reading / accessibility colour filter (applied before crosshair
+    // and border so UI guides remain readable).
+    if (effects.y > 0.5 && effects.y < 1.5)
+    {
+        rgb = 1.0 - rgb;
+    }
+    else if (effects.y >= 1.5)
+    {
+        float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        luma = saturate((luma - 0.5) * 1.8 + 0.5);
+        rgb = float3(luma, luma, luma);
+    }
+
+    // Optional thin dual-tone centre crosshair with a hollow core so the exact
+    // target pixel at the middle is never obscured.
+    if (effects.z > 0.5)
+    {
+        float2 centre = (mask_rect.xy + mask_rect.zw) * 0.5;
+        float2 dp = abs(i.pos.xy - centre);
+        bool on_core = (dp.x < 0.75 && dp.y >= 2.5 && dp.y <= 12.5) ||
+                       (dp.y < 0.75 && dp.x >= 2.5 && dp.x <= 12.5);
+        bool on_outline = !on_core &&
+                          ((dp.x < 1.75 && dp.y >= 1.5 && dp.y <= 13.5) ||
+                           (dp.y < 1.75 && dp.x >= 1.5 && dp.x <= 13.5));
+        if (on_core)
+            rgb = float3(0.08, 0.08, 0.08);
+        else if (on_outline)
+            rgb = float3(0.96, 0.96, 0.96);
+    }
 
     // A thin accent outline traces the mask edge so the user can see where the
     // magnified region ends. It is only visible when borders are enabled.
@@ -190,7 +221,8 @@ float4 PS(VSOut i) : SV_Target
         rgb = lerp(rgb, style.rgb, saturate(edge * 1.6));
 
     // Premultiplied alpha, matching DXGI_ALPHA_MODE_PREMULTIPLIED.
-    return float4(rgb * coverage, coverage);
+    float alpha = coverage * effects.x;
+    return float4(rgb * alpha, alpha);
 }
 )HLSL";
 }
@@ -212,6 +244,7 @@ struct alignas(16) ShaderParams {
     float shape_params[4];
     float viewport_size[4];
     float style[4];
+    float effects[4];
 };
 
 // D3DCompile's own words, which is the only way a shader error is actionable.
@@ -271,8 +304,38 @@ struct RenderService::Impl {
     std::atomic<int> pending_client_h{0};
     std::atomic<int> target_fps{60};
     std::atomic<int> filter{static_cast<int>(ScaleFilter::Auto)};
+    std::atomic<bool> show_border{true};
+    std::atomic<int> opacity_pct{100};
+    std::atomic<int> color_filter{static_cast<int>(ColorFilter::Normal)};
+    std::atomic<bool> show_crosshair{false};
     std::atomic<bool> show_cursor{true};
     std::atomic<bool> scale_cursor{true};
+    std::atomic<bool> freeze_requested{false};
+    std::mutex copy_mutex;
+    using CopyCallback = std::function<void(bool, int, int)>;
+    std::vector<CopyCallback> copy_callbacks;
+    bool accepting_copy_requests{true};  // guarded by copy_mutex
+
+    std::vector<CopyCallback> take_copy_callbacks(bool stop_accepting = false) {
+        std::lock_guard<std::mutex> lock(copy_mutex);
+        if (stop_accepting) accepting_copy_requests = false;
+        std::vector<CopyCallback> callbacks;
+        callbacks.swap(copy_callbacks);
+        return callbacks;
+    }
+
+    static void complete_copy_callbacks(std::vector<CopyCallback> callbacks, bool ok,
+                                        int width, int height) noexcept {
+        for (auto& callback : callbacks) {
+            if (!callback) continue;
+            try {
+                callback(ok, width, height);
+            } catch (...) {
+                // A client callback must not take down the render thread or
+                // prevent other requests in the same batch from completing.
+            }
+        }
+    }
 
     // D3D objects. All touched only by the render thread.
     ID3D11Device* device{nullptr};
@@ -380,6 +443,302 @@ struct RenderService::Impl {
     std::vector<RectPx> tile_rects;
     std::vector<int> tile_rotations;
     std::vector<ICaptureBackend*> tile_owners;
+
+    // Owned deep copies of each monitor tile captured at the moment Freeze is
+    // engaged. Capture backends overwrite their 3-slot shared rings as the
+    // desktop updates, so skipping acquire() alone is not enough to hold a
+    // still frame.
+    static constexpr int kMaxFreezeRetries = 12;
+    bool frozen_active{false};
+    int freeze_retry_count{0};
+    std::vector<ID3D11Texture2D*> frozen_textures;  // owned, released on unfreeze/teardown
+    std::vector<RectPx> frozen_rects;
+    std::vector<int> frozen_rotations;
+    bool frozen_has_cursor{false};
+    PointPx frozen_cursor_pos{};
+    HCURSOR frozen_cursor_handle{nullptr};
+
+    void invalidate_cursor_texture() noexcept {
+        if (cursor_srv) {
+            cursor_srv->Release();
+            cursor_srv = nullptr;
+        }
+        if (cursor_tex) {
+            cursor_tex->Release();
+            cursor_tex = nullptr;
+        }
+        cached_cursor_handle = nullptr;
+        cursor_size_px = SizePx{};
+        cursor_hotspot_px = PointPx{};
+    }
+
+    void release_frozen_cursor() noexcept {
+        if (!frozen_cursor_handle) return;
+        // The cursor texture is cached by HCURSOR. Drop that key before the
+        // owned handle is destroyed so Windows cannot reuse its value for a
+        // different cursor and accidentally hit stale pixels.
+        if (cached_cursor_handle == frozen_cursor_handle) invalidate_cursor_texture();
+        ::DestroyCursor(frozen_cursor_handle);
+        frozen_cursor_handle = nullptr;
+    }
+
+    void release_frozen_textures() noexcept {
+        for (auto* tex : frozen_textures) {
+            if (tex) tex->Release();
+        }
+        frozen_textures.clear();
+        frozen_rects.clear();
+        frozen_rotations.clear();
+        frozen_active = false;
+        frozen_has_cursor = false;
+        frozen_cursor_pos = PointPx{};
+        release_frozen_cursor();
+    }
+
+    bool capture_frozen_snapshot(const RenderSnapshot& snap) {
+        if (!device || !context) return false;
+        const auto vp_mapping = compute_viewport(snap.selection, snap.magnification);
+        if (!vp_mapping.valid) return false;
+
+        const RectPx sel = snap.selection.bounds_px;
+        const RectPx visible_src{
+            sel.left + vp_mapping.src_sub_rect_px.left,
+            sel.top + vp_mapping.src_sub_rect_px.top,
+            sel.left + vp_mapping.src_sub_rect_px.right,
+            sel.top + vp_mapping.src_sub_rect_px.bottom,
+        };
+        if (is_empty(visible_src)) return false;
+
+        std::vector<std::uint32_t> required_ids;
+        if (!cfg.expected_outputs.empty()) {
+            required_ids = required_outputs_for_region(visible_src, cfg.expected_outputs);
+        } else {
+            for (std::size_t i = 0; i < tile_textures.size(); ++i) {
+                if (tile_textures[i] != nullptr && i < tile_rects.size() &&
+                    !is_empty(intersect(visible_src, normalize(tile_rects[i])))) {
+                    required_ids.push_back(static_cast<std::uint32_t>(i));
+                }
+            }
+        }
+        if (required_ids.empty()) return false;
+
+        // Every monitor overlapping the current magnified region must already
+        // have a live tile texture; otherwise we retry on the next frame rather
+        // than freezing with a missing/transparent seam.
+        for (std::uint32_t id : required_ids) {
+            if (id >= tile_textures.size() || tile_textures[id] == nullptr) {
+                return false;
+            }
+        }
+
+        const std::size_t n = tile_textures.size();
+        std::vector<ID3D11Texture2D*> new_textures(n, nullptr);
+        auto release_new = [&]() {
+            for (auto* tex : new_textures) {
+                if (tex) tex->Release();
+            }
+            new_textures.clear();
+        };
+
+        for (std::size_t i = 0; i < n; ++i) {
+            ID3D11Texture2D* src = tile_textures[i];
+            if (!src) continue;
+            IDXGIKeyedMutex* mutex = (i < tile_mutexes.size()) ? tile_mutexes[i] : nullptr;
+            if (mutex && mutex->AcquireSync(0, 50) != S_OK) continue;
+
+            D3D11_TEXTURE2D_DESC desc{};
+            src->GetDesc(&desc);
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            desc.CPUAccessFlags = 0;
+            desc.MiscFlags = 0;
+
+            ID3D11Texture2D* copy = nullptr;
+            if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &copy)) && copy != nullptr) {
+                context->CopyResource(copy, src);
+                new_textures[i] = copy;
+            }
+            if (mutex) mutex->ReleaseSync(0);
+        }
+
+        // Reject partial snapshots: every required output tile must have been
+        // copied cleanly before entering frozen_active.
+        for (std::uint32_t id : required_ids) {
+            if (id >= new_textures.size() || new_textures[id] == nullptr) {
+                release_new();
+                return false;
+            }
+        }
+
+        release_frozen_textures();
+        frozen_textures = std::move(new_textures);
+        frozen_rects = tile_rects;
+        frozen_rotations = tile_rotations;
+
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (::GetCursorInfo(&ci) != FALSE && (ci.flags & CURSOR_SHOWING) != 0 && ci.hCursor) {
+            // CURSORINFO returns a borrowed handle that can become invalid as
+            // soon as the system cursor changes. Keep an owned copy for the
+            // lifetime of the frozen frame.
+            frozen_cursor_handle = CopyCursor(ci.hCursor);
+            frozen_has_cursor = frozen_cursor_handle != nullptr;
+            if (frozen_has_cursor) {
+                frozen_cursor_pos = PointPx{ci.ptScreenPos.x, ci.ptScreenPos.y};
+            }
+        }
+        frozen_active = true;
+        return true;
+    }
+
+    // Copies the freshly rendered swap-chain backbuffer to the Windows
+    // clipboard as a 32-bit bottom-up CF_DIB. Premultiplied opacity is undone
+    // and transparent aperture corners (circle / rounded rect) are composited
+    // over opaque white so pasted images stay full-brightness in any viewer.
+    bool copy_backbuffer_to_clipboard(float opacity, int& out_w, int& out_h) {
+        out_w = 0;
+        out_h = 0;
+        if (!swapchain || !device || !context || swap_w == 0 || swap_h == 0) return false;
+
+        ID3D11Texture2D* back = nullptr;
+        if (FAILED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                        reinterpret_cast<void**>(&back))) ||
+            !back) {
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC desc{};
+        back->GetDesc(&desc);
+        D3D11_TEXTURE2D_DESC sdesc = desc;
+        sdesc.Usage = D3D11_USAGE_STAGING;
+        sdesc.BindFlags = 0;
+        sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        sdesc.MiscFlags = 0;
+
+        ID3D11Texture2D* staging = nullptr;
+        if (FAILED(device->CreateTexture2D(&sdesc, nullptr, &staging)) || !staging) {
+            back->Release();
+            return false;
+        }
+
+        context->CopyResource(staging, back);
+        back->Release();
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+            staging->Release();
+            return false;
+        }
+
+        const int w = static_cast<int>(desc.Width);
+        const int h = static_cast<int>(desc.Height);
+        const std::size_t row_bytes = static_cast<std::size_t>(w) * 4u;
+        const std::size_t img_bytes = row_bytes * static_cast<std::size_t>(h);
+        const std::size_t total_bytes = sizeof(BITMAPINFOHEADER) + img_bytes;
+
+        HGLOBAL hmem = ::GlobalAlloc(GMEM_MOVEABLE, total_bytes);
+        if (!hmem) {
+            context->Unmap(staging, 0);
+            staging->Release();
+            return false;
+        }
+
+        auto* dst_base = static_cast<std::uint8_t*>(::GlobalLock(hmem));
+        if (!dst_base) {
+            ::GlobalFree(hmem);
+            context->Unmap(staging, 0);
+            staging->Release();
+            return false;
+        }
+
+        BITMAPINFOHEADER bih{};
+        bih.biSize = sizeof(BITMAPINFOHEADER);
+        bih.biWidth = w;
+        bih.biHeight = h;  // bottom-up for broadest clipboard compatibility
+        bih.biPlanes = 1;
+        bih.biBitCount = 32;
+        bih.biCompression = BI_RGB;
+        bih.biSizeImage = static_cast<DWORD>(img_bytes);
+        std::memcpy(dst_base, &bih, sizeof(bih));
+
+        auto* dst_pixels = dst_base + sizeof(BITMAPINFOHEADER);
+        const auto* src_pixels = static_cast<const std::uint8_t*>(mapped.pData);
+        const float op = std::clamp(opacity, 0.05f, 1.0f);
+
+        for (int y = 0; y < h; ++y) {
+            const std::uint8_t* srow =
+                src_pixels + static_cast<std::size_t>(y) * mapped.RowPitch;
+            std::uint8_t* drow =
+                dst_pixels + static_cast<std::size_t>(h - 1 - y) * row_bytes;
+            for (int x = 0; x < w; ++x) {
+                const std::uint8_t pb = srow[x * 4 + 0];
+                const std::uint8_t pg = srow[x * 4 + 1];
+                const std::uint8_t pr = srow[x * 4 + 2];
+                const std::uint8_t pa = srow[x * 4 + 3];
+                if (pa == 0) {
+                    drow[x * 4 + 0] = 255;
+                    drow[x * 4 + 1] = 255;
+                    drow[x * 4 + 2] = 255;
+                    drow[x * 4 + 3] = 255;
+                } else {
+                    const float a_f = static_cast<float>(pa) / 255.0f;
+                    const float shape_cov = std::min(1.0f, a_f / op);
+                    const auto restore = [&](std::uint8_t premul) -> std::uint8_t {
+                        const float straight =
+                            std::min(255.0f, static_cast<float>(premul) / a_f);
+                        const float over_white =
+                            straight * shape_cov + 255.0f * (1.0f - shape_cov);
+                        return static_cast<std::uint8_t>(std::clamp(over_white + 0.5f, 0.0f, 255.0f));
+                    };
+                    drow[x * 4 + 0] = restore(pb);
+                    drow[x * 4 + 1] = restore(pg);
+                    drow[x * 4 + 2] = restore(pr);
+                    drow[x * 4 + 3] = 255;
+                }
+            }
+        }
+
+        ::GlobalUnlock(hmem);
+        context->Unmap(staging, 0);
+        staging->Release();
+
+        // Win32 contract: EmptyClipboard() after OpenClipboard(nullptr) sets
+        // the clipboard owner to NULL, which causes SetClipboardData() to fail.
+        // Always open with our valid window handle and check every step.
+        HWND clip_owner = cfg.hwnd;
+        if (!clip_owner || !::IsWindow(clip_owner)) {
+            ::GlobalFree(hmem);
+            return false;
+        }
+
+        bool opened = false;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (::OpenClipboard(clip_owner) != FALSE) {
+                opened = true;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!opened) {
+            ::GlobalFree(hmem);
+            return false;
+        }
+        if (::EmptyClipboard() == FALSE) {
+            ::CloseClipboard();
+            ::GlobalFree(hmem);
+            return false;
+        }
+        if (::SetClipboardData(CF_DIB, hmem) == nullptr) {
+            ::CloseClipboard();
+            ::GlobalFree(hmem);
+            return false;
+        }
+        // Clipboard now owns hmem.
+        ::CloseClipboard();
+        out_w = w;
+        out_h = h;
+        return true;
+    }
 
     // `stats` is owned by the render thread and written freely. `published`
     // is the copy the UI thread reads, refreshed once per loop iteration under
@@ -701,6 +1060,7 @@ struct RenderService::Impl {
         tile_rects.clear();
         tile_rotations.clear();
         tile_owners.clear();
+        release_frozen_textures();
 
         auto rel = [](auto*& p) {
             if (p) {
@@ -709,11 +1069,7 @@ struct RenderService::Impl {
             }
         };
         rel(rtv);
-        rel(cursor_srv);
-        rel(cursor_tex);
-        cached_cursor_handle = nullptr;
-        cursor_size_px = SizePx{};
-        cursor_hotspot_px = PointPx{};
+        invalidate_cursor_texture();
         rel(blend);
         rel(raster);
         rel(cbuffer);
@@ -966,19 +1322,28 @@ struct RenderService::Impl {
     }
 
     void draw_cursor_overlay(const RectPx& visible_src, const RectPx& dest, const RectPx& mask_rect,
-                             float shape_id, float corner_px) {
+                             float shape_id, float corner_px, float opacity) {
         if (!show_cursor.load(std::memory_order_relaxed)) return;
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (::GetCursorInfo(&ci) == FALSE || (ci.flags & CURSOR_SHOWING) == 0 || !ci.hCursor) {
-            return;
+        PointPx cur_pos{};
+        HCURSOR cur_handle = nullptr;
+        if (frozen_active) {
+            if (!frozen_has_cursor || !frozen_cursor_handle) return;
+            cur_pos = frozen_cursor_pos;
+            cur_handle = frozen_cursor_handle;
+        } else {
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (::GetCursorInfo(&ci) == FALSE || (ci.flags & CURSOR_SHOWING) == 0 || !ci.hCursor) {
+                return;
+            }
+            cur_pos = PointPx{ci.ptScreenPos.x, ci.ptScreenPos.y};
+            cur_handle = ci.hCursor;
         }
-        if (!ensure_cursor_texture(ci.hCursor)) return;
+        if (!ensure_cursor_texture(cur_handle)) return;
 
         const bool scaled = scale_cursor.load(std::memory_order_relaxed);
         const RectPx cur_dest = compute_cursor_dest_rect(
-            PointPx{ci.ptScreenPos.x, ci.ptScreenPos.y}, cursor_hotspot_px, cursor_size_px,
-            visible_src, dest, scaled);
+            cur_pos, cursor_hotspot_px, cursor_size_px, visible_src, dest, scaled);
         if (is_empty(cur_dest)) return;
 
         ShaderParams params{};
@@ -1004,6 +1369,7 @@ struct RenderService::Impl {
         params.viewport_size[1] = static_cast<float>(client_h);
         params.viewport_size[2] = 1.0f / static_cast<float>(client_w);
         params.viewport_size[3] = 1.0f / static_cast<float>(client_h);
+        params.effects[0] = opacity;
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(context->Map(cbuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1021,8 +1387,8 @@ struct RenderService::Impl {
         context->PSSetShaderResources(0, 1, &none);
     }
 
-    void render_frame(const RenderSnapshot& snap) {
-        if (!rtv || client_w == 0 || client_h == 0) return;
+    bool render_frame(const RenderSnapshot& snap) {
+        if (!rtv || client_w == 0 || client_h == 0) return false;
         poll_gpu_time();
 
         D3D11_VIEWPORT vp{};
@@ -1039,7 +1405,7 @@ struct RenderService::Impl {
         const auto vp_mapping = compute_viewport(snap.selection, snap.magnification);
         if (!vp_mapping.valid) {
             context->Flush();
-            return;
+            return false;
         }
 
         // The visible source region in virtual-desktop coordinates.
@@ -1051,30 +1417,15 @@ struct RenderService::Impl {
             sel.top + vp_mapping.src_sub_rect_px.bottom,
         };
         const RectPx dest = vp_mapping.dest_rect_px;
-        if (is_empty(visible_src) || is_empty(dest)) return;
+        if (is_empty(visible_src) || is_empty(dest)) return false;
 
-        // The mask is the window itself: the shape is the aperture the user
-        // looks through, and the desktop shows through it.
-        //
-        // It used to be the selection's own extent, grown to the window when
-        // the window was the larger of the two. That reads well until the
-        // window is made smaller than the shape: the mask then stays the
-        // selection's size and the window becomes a crop of the shape's middle,
-        // so a circle -- whose middle is all circle -- fills the whole
-        // rectangle and the window is a rectangle again. Handing the mask the
-        // window's own extent keeps the circle a circle at every size: the
-        // aperture shrinks with the window instead of being cropped by it.
-        //
-        // The selection still decides where the view is centred and how big the
-        // window starts (fit to source), and its shape kind and corner radius
-        // are what the mask is drawn from.
         const Q16 scale = vp_mapping.applied_scale_q16;
         const RectPx mask_rect = dest;
 
         bool bicubic = false;
         ID3D11PixelShader* ps = pick_pixel_shader(snap.magnification.factor_q16, bicubic);
         ID3D11SamplerState* sampler = pick_sampler(snap.magnification.factor_q16);
-        if (!ps || !sampler) return;
+        if (!ps || !sampler) return false;
 
         float shape_id = shaders::kShapeRectangle;
         switch (snap.selection.shape) {
@@ -1084,6 +1435,13 @@ struct RenderService::Impl {
             case SelectionShape::RoundedRectangle: shape_id = shaders::kShapeRounded; break;
         }
         const float corner_px = static_cast<float>(scale_px(snap.selection.corner_radius_px, scale));
+        const bool border_on = show_border.load(std::memory_order_relaxed);
+        const float opacity =
+            static_cast<float>(std::clamp(opacity_pct.load(std::memory_order_relaxed), 20, 100)) /
+            100.0f;
+        const float cfilter_val =
+            static_cast<float>(color_filter.load(std::memory_order_relaxed));
+        const float crosshair_val = show_crosshair.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
 
         context->IASetInputLayout(nullptr);
         context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -1097,19 +1455,23 @@ struct RenderService::Impl {
         context->PSSetConstantBuffers(0, 1, &cbuffer);
 
         const bool interactive = snap.interaction_state != InteractionState::Off;
+        const auto& src_textures = frozen_active ? frozen_textures : tile_textures;
+        const auto& src_rects = frozen_active ? frozen_rects : tile_rects;
+        const auto& src_rotations = frozen_active ? frozen_rotations : tile_rotations;
 
         std::size_t drawn = 0;
-        for (std::size_t i = 0; i < tile_rects.size(); ++i) {
-            if (!tile_textures[i]) continue;
+        for (std::size_t i = 0; i < src_rects.size(); ++i) {
+            if (i >= src_textures.size() || !src_textures[i]) continue;
 
             // Skip rather than wait: a frame that is still being copied is not
             // worth stalling the render loop for, and the next iteration will
-            // pick it up.
+            // pick it up. Frozen copies are owned exclusively by the render
+            // thread and carry no keyed mutex.
             IDXGIKeyedMutex* mutex =
-                (i < tile_mutexes.size()) ? tile_mutexes[i] : nullptr;
+                (!frozen_active && i < tile_mutexes.size()) ? tile_mutexes[i] : nullptr;
             if (mutex && mutex->AcquireSync(0, 0) != S_OK) continue;
 
-            const RectPx over = intersect(visible_src, tile_rects[i]);
+            const RectPx over = intersect(visible_src, src_rects[i]);
             if (is_empty(over)) {
                 if (mutex) mutex->ReleaseSync(0);
                 continue;
@@ -1131,16 +1493,12 @@ struct RenderService::Impl {
                 continue;
             }
 
-            const RectPx mon = tile_rects[i];
+            const RectPx mon = src_rects[i];
             if (width_of(mon) <= 0 || height_of(mon) <= 0) {
                 if (mutex) mutex->ReleaseSync(0);
                 continue;
             }
-            // Three corners of the tile: the top-left gives the origin, the
-            // other two give how the UV advances across and down the
-            // destination. That is what makes a quarter-turned display come out
-            // the right way up instead of transposed.
-            const int rotation = (i < tile_rotations.size()) ? tile_rotations[i] : 0;
+            const int rotation = (i < src_rotations.size()) ? src_rotations[i] : 0;
             float u0 = 0.0f;
             float v0 = 0.0f;
             float ux = 0.0f;
@@ -1171,7 +1529,7 @@ struct RenderService::Impl {
             // The border is a feel constant: 2 px at 100 % scaling, scaled
             // with the monitor the window sits on.
             params.shape_params[2] =
-                cfg.show_border
+                border_on
                     ? static_cast<float>(::MulDiv(2, ::GetDpiForWindow(cfg.hwnd), 96))
                     : 0.0f;
             params.shape_params[3] = bicubic ? 1.0f : 0.0f;
@@ -1179,10 +1537,22 @@ struct RenderService::Impl {
             params.viewport_size[1] = static_cast<float>(client_h);
             params.viewport_size[2] = 1.0f / static_cast<float>(client_w);
             params.viewport_size[3] = 1.0f / static_cast<float>(client_h);
-            params.style[0] = 0.18f;
-            params.style[1] = 0.62f;
-            params.style[2] = 1.00f;
-            params.style[3] = (cfg.show_border && interactive) ? 1.0f : 0.0f;
+            // Subtle amber border when frozen so the user can tell at a glance
+            // that the frame is paused; normal accent blue otherwise.
+            if (frozen_active) {
+                params.style[0] = 0.96f;
+                params.style[1] = 0.62f;
+                params.style[2] = 0.14f;
+            } else {
+                params.style[0] = 0.18f;
+                params.style[1] = 0.62f;
+                params.style[2] = 1.00f;
+            }
+            params.style[3] = (border_on && interactive) ? 1.0f : 0.0f;
+            params.effects[0] = opacity;
+            params.effects[1] = cfilter_val;
+            params.effects[2] = crosshair_val;
+            params.effects[3] = 0.0f;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             if (SUCCEEDED(context->Map(cbuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1191,7 +1561,7 @@ struct RenderService::Impl {
             }
 
             ID3D11ShaderResourceView* srv = nullptr;
-            if (SUCCEEDED(device->CreateShaderResourceView(tile_textures[i], nullptr, &srv))) {
+            if (SUCCEEDED(device->CreateShaderResourceView(src_textures[i], nullptr, &srv))) {
                 context->PSSetShaderResources(0, 1, &srv);
                 context->Draw(4, 0);
                 ID3D11ShaderResourceView* none = nullptr;
@@ -1202,10 +1572,11 @@ struct RenderService::Impl {
             ++drawn;
         }
         if (drawn > 0) {
-            draw_cursor_overlay(visible_src, dest, mask_rect, shape_id, corner_px);
+            draw_cursor_overlay(visible_src, dest, mask_rect, shape_id, corner_px, opacity);
         }
         end_gpu_timer();
         if (drawn == 0) stats.frames_skipped++;
+        return drawn > 0;
     }
 
     void present() {
@@ -1263,12 +1634,17 @@ RenderService::RenderService(const Config& cfg, SnapshotMailbox& mailbox)
     impl_->mailbox = &mailbox;
     impl_->target_fps = cfg.target_fps;
     impl_->filter = static_cast<int>(cfg.filter);
+    impl_->show_border = cfg.show_border;
+    impl_->opacity_pct = std::clamp(cfg.window_opacity_pct, 20, 100);
+    impl_->color_filter = static_cast<int>(cfg.color_filter);
+    impl_->show_crosshair = cfg.show_crosshair;
     impl_->show_cursor = cfg.show_cursor;
     impl_->scale_cursor = cfg.scale_cursor;
     impl_->fps_window_start = std::chrono::steady_clock::now();
 }
 
 RenderService::~RenderService() {
+    Impl::complete_copy_callbacks(impl_->take_copy_callbacks(true), false, 0, 0);
     impl_->release_all(false);
 }
 
@@ -1303,6 +1679,27 @@ void RenderService::set_exclude_from_capture(bool enable) noexcept {
     }
 }
 
+void RenderService::set_show_border(bool enable) noexcept {
+    impl_->cfg.show_border = enable;
+    impl_->show_border.store(enable, std::memory_order_relaxed);
+}
+
+void RenderService::set_opacity_pct(int pct) noexcept {
+    const int clamped = std::clamp(pct, 20, 100);
+    impl_->cfg.window_opacity_pct = clamped;
+    impl_->opacity_pct.store(clamped, std::memory_order_relaxed);
+}
+
+void RenderService::set_color_filter(ColorFilter filter) noexcept {
+    impl_->cfg.color_filter = filter;
+    impl_->color_filter.store(static_cast<int>(filter), std::memory_order_relaxed);
+}
+
+void RenderService::set_show_crosshair(bool enable) noexcept {
+    impl_->cfg.show_crosshair = enable;
+    impl_->show_crosshair.store(enable, std::memory_order_relaxed);
+}
+
 void RenderService::set_show_cursor(bool enable) noexcept {
     impl_->cfg.show_cursor = enable;
     impl_->show_cursor.store(enable, std::memory_order_relaxed);
@@ -1311,6 +1708,28 @@ void RenderService::set_show_cursor(bool enable) noexcept {
 void RenderService::set_scale_cursor(bool enable) noexcept {
     impl_->cfg.scale_cursor = enable;
     impl_->scale_cursor.store(enable, std::memory_order_relaxed);
+}
+
+void RenderService::set_frozen(bool frozen) noexcept {
+    impl_->freeze_requested.store(frozen, std::memory_order_release);
+}
+
+bool RenderService::is_frozen() const noexcept {
+    return impl_->freeze_requested.load(std::memory_order_acquire);
+}
+
+void RenderService::request_copy_to_clipboard(std::function<void(bool ok, int width, int height)> on_done) {
+    bool accepted = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->copy_mutex);
+        if (impl_->accepting_copy_requests) {
+            impl_->copy_callbacks.push_back(std::move(on_done));
+            accepted = true;
+        }
+    }
+    if (!accepted) {
+        Impl::complete_copy_callbacks({std::move(on_done)}, false, 0, 0);
+    }
 }
 
 RenderStats RenderService::stats() const noexcept {
@@ -1323,6 +1742,13 @@ std::string RenderService::adapter_description() const {
 }
 
 RenderExitReason RenderService::run(std::stop_token stop_token) {
+    struct FailPendingCopiesOnExit {
+        Impl* impl;
+        ~FailPendingCopiesOnExit() {
+            Impl::complete_copy_callbacks(impl->take_copy_callbacks(true), false, 0, 0);
+        }
+    } fail_pending_copies{impl_.get()};
+
     if (!g_d3d_compile) load_d3dcompiler();
 
     RECT client{};
@@ -1384,6 +1810,9 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
             // session and idle at a low rate, so the process costs effectively
             // no memory or CPU when it is not in use.
             if (!have_snapshot || snap.interaction_state == InteractionState::Off) {
+                impl_->freeze_requested.store(false, std::memory_order_relaxed);
+                impl_->freeze_retry_count = 0;
+                Impl::complete_copy_callbacks(impl_->take_copy_callbacks(), false, 0, 0);
                 if (impl_->device) impl_->release_all();
                 impl_->stats.stage = RenderStats::StageIdle;
                 impl_->publish_stats();
@@ -1398,8 +1827,15 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
             }
             impl_->stats.stage = RenderStats::StageInitialized;
 
-            // Pull the newest frame from every configured capture backend.
-            {
+            const bool want_freeze = impl_->freeze_requested.load(std::memory_order_acquire);
+            if (!want_freeze) {
+                impl_->freeze_retry_count = 0;
+                if (impl_->frozen_active) impl_->release_frozen_textures();
+            }
+
+            // Pull the newest frame from every configured capture backend
+            // unless we already hold a frozen GPU snapshot.
+            if (!impl_->frozen_active) {
                 for (auto* backend : impl_->cfg.captures) {
                     if (!backend) continue;
                     std::optional<GpuFrame> frame;
@@ -1460,11 +1896,32 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                         }
                     }
                 }
+                if (want_freeze) {
+                    if (impl_->capture_frozen_snapshot(snap)) {
+                        impl_->freeze_retry_count = 0;
+                    } else if (++impl_->freeze_retry_count >= RenderService::Impl::kMaxFreezeRetries) {
+                        impl_->freeze_retry_count = 0;
+                        impl_->freeze_requested.store(false, std::memory_order_release);
+                        if (impl_->cfg.on_freeze_failed) impl_->cfg.on_freeze_failed();
+                    }
+                }
             }
 
             impl_->stats.stage = RenderStats::StageCaptured;
-            impl_->render_frame(snap);
+            const bool rendered = impl_->render_frame(snap);
             impl_->stats.stage = RenderStats::StageRendered;
+            auto copy_callbacks = rendered ? impl_->take_copy_callbacks()
+                                           : std::vector<Impl::CopyCallback>{};
+            if (!copy_callbacks.empty()) {
+                const float op =
+                    static_cast<float>(std::clamp(impl_->opacity_pct.load(std::memory_order_relaxed),
+                                                  20, 100)) /
+                    100.0f;
+                int cw = 0;
+                int ch = 0;
+                const bool copied = impl_->copy_backbuffer_to_clipboard(op, cw, ch);
+                Impl::complete_copy_callbacks(std::move(copy_callbacks), copied, cw, ch);
+            }
             impl_->present();
             impl_->stats.stage = RenderStats::StagePresented;
             // Second half of the affinity transition described in

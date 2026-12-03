@@ -877,7 +877,11 @@ void test_hotkey_text() {
     const mag::AppConfig defaults = mag::AppConfig::defaults();
     for (std::size_t i = 0; i < static_cast<std::size_t>(mag::HotkeyAction::Count); ++i) {
         const mag::HotkeyChord& chord = defaults.hotkeys[i];
-        CHECK(mag::chord_is_bound(chord));
+        // Indices 0..21 ship with default bindings; optional v1.2.0 actions
+        // appended at 22+ may intentionally ship unbound.
+        if (i <= static_cast<std::size_t>(mag::HotkeyAction::ToggleFollowCursor)) {
+            CHECK(mag::chord_is_bound(chord));
+        }
         const std::string text = mag::describe_chord(chord);
         mag::HotkeyChord back{};
         CHECK(mag::parse_chord(text, back));
@@ -1175,7 +1179,7 @@ void test_v110_features() {
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot3) == 19u);
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::RecallSlot4) == 20u);
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFollowCursor) == 21u);
-    CHECK(mag::kHotkeyCount == 22u);
+    CHECK(mag::kHotkeyCount >= 22u);
 
     const mag::AppConfig defaults = mag::AppConfig::defaults();
     for (std::size_t i = 0; i < mag::kHotkeyCount; ++i) {
@@ -1185,9 +1189,12 @@ void test_v110_features() {
         mag::HotkeyAction parsed{};
         CHECK(mag::hotkey_action_from_name(name, parsed));
         CHECK(parsed == action);
-        // Every default chord must be distinct so no two actions collide.
+        // Every bound default chord must be distinct so no two actions collide.
         for (std::size_t j = i + 1; j < mag::kHotkeyCount; ++j) {
-            CHECK(!(defaults.hotkeys[i] == defaults.hotkeys[j]));
+            if (mag::chord_is_bound(defaults.hotkeys[i]) &&
+                mag::chord_is_bound(defaults.hotkeys[j])) {
+                CHECK(!(defaults.hotkeys[i] == defaults.hotkeys[j]));
+            }
         }
         // Reserved by verify_runtime.py (Ctrl+Alt+Z must stay unbound; N is rebind target).
         CHECK(!(defaults.hotkeys[i] == (mag::HotkeyChord{0x0003u, 'Z'})));
@@ -1313,6 +1320,208 @@ void test_v110_features() {
     }
 }
 
+void test_v120_features() {
+    // --- Hotkey index compatibility (0..21 preserved, 22..23 appended & unbound) ---
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFollowCursor) == 21u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFreeze) == 22u);
+    CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::CopyMagnified) == 23u);
+    CHECK(mag::kHotkeyCount == 24u);
+
+    const mag::AppConfig defaults = mag::AppConfig::defaults();
+    CHECK(!mag::chord_is_bound(
+        defaults.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::ToggleFreeze)]));
+    CHECK(!mag::chord_is_bound(
+        defaults.hotkeys[static_cast<std::size_t>(mag::HotkeyAction::CopyMagnified)]));
+
+    // --- New config fields: defaults, validation, JSON round-trip, legacy upgrade ---
+    CHECK(defaults.target_fps == 60);
+    CHECK(defaults.window_opacity_pct == 100);
+    CHECK(defaults.color_filter == mag::ColorFilter::Normal);
+    CHECK(!defaults.show_crosshair);
+    CHECK(!defaults.follow_cursor_floating);
+
+    const mag::RectPx desktop{0, 0, 2560, 1440};
+    mag::AppConfig cfg = defaults;
+    cfg.target_fps = mag::kTargetFpsAuto;  // 0 = follow screen refresh rate
+    cfg.window_opacity_pct = 75;
+    cfg.color_filter = mag::ColorFilter::Invert;
+    cfg.show_crosshair = true;
+    cfg.follow_cursor_floating = true;
+    cfg.start_in_pass_through = true;
+    CHECK(mag::validate(cfg, desktop));
+    CHECK(cfg.target_fps == 0);
+    CHECK(cfg.window_opacity_pct == 75);
+    CHECK(cfg.color_filter == mag::ColorFilter::Invert);
+
+    mag::AppConfig round = defaults;
+    CHECK(mag::from_json(mag::to_json(cfg), round));
+    CHECK(round.target_fps == 0);
+    CHECK(round.window_opacity_pct == 75);
+    CHECK(round.color_filter == mag::ColorFilter::Invert);
+    CHECK(round.show_crosshair);
+    CHECK(round.follow_cursor_floating);
+    CHECK(round.start_in_pass_through);
+
+    // Out-of-range values clamp cleanly.
+    mag::AppConfig bad = defaults;
+    bad.target_fps = -5;
+    bad.window_opacity_pct = 5;
+    bad.color_filter = static_cast<mag::ColorFilter>(99);
+    CHECK(mag::validate(bad, desktop));
+    CHECK(bad.target_fps == mag::kTargetFpsAuto);
+    CHECK(bad.window_opacity_pct == 20);
+    CHECK(bad.color_filter == mag::ColorFilter::Normal);
+
+    bad.target_fps = 500;
+    bad.window_opacity_pct = 200;
+    CHECK(mag::validate(bad, desktop));
+    CHECK(bad.target_fps == 360);
+    CHECK(bad.window_opacity_pct == 100);
+
+    // Numeric & string forms of color_filter both parse.
+    mag::AppConfig parsed_cf = defaults;
+    CHECK(mag::from_json(R"({"color_filter":"GrayHighContrast","window_opacity_pct":65})",
+                         parsed_cf));
+    CHECK(parsed_cf.color_filter == mag::ColorFilter::GrayHighContrast);
+    CHECK(parsed_cf.window_opacity_pct == 65);
+    CHECK(mag::from_json(R"({"color_filter":1})", parsed_cf));
+    CHECK(parsed_cf.color_filter == mag::ColorFilter::Invert);
+
+    // Legacy v1.1.0 config lacking new fields keeps safe defaults.
+    mag::AppConfig legacy = defaults;
+    CHECK(mag::from_json(R"({"version":1,"target_fps":60,"show_border":true})", legacy));
+    CHECK(legacy.window_opacity_pct == 100);
+    CHECK(legacy.color_filter == mag::ColorFilter::Normal);
+    CHECK(!legacy.show_crosshair);
+    CHECK(!legacy.follow_cursor_floating);
+
+    // --- Floating Lens geometry: edge flip, negative coords, oversized clamp ---
+    {
+        const mag::RectPx primary{0, 0, 2560, 1380};
+        const mag::SizePx win{400, 300};
+        // Normal interior: prefers bottom-right of cursor with offset.
+        const mag::RectPx br =
+            mag::compute_floating_lens_rect(mag::PointPx{500, 400}, win, primary, 24);
+        CHECK(br == (mag::RectPx{524, 424, 924, 724}));
+
+        // Near right edge: flips to left of cursor.
+        const mag::RectPx flip_l =
+            mag::compute_floating_lens_rect(mag::PointPx{2400, 400}, win, primary, 24);
+        CHECK(flip_l == (mag::RectPx{1976, 424, 2376, 724}));
+        CHECK(flip_l.right <= primary.right);
+
+        // Near bottom-right corner: flips both left and up.
+        const mag::RectPx flip_tl =
+            mag::compute_floating_lens_rect(mag::PointPx{2450, 1300}, win, primary, 24);
+        CHECK(flip_tl == (mag::RectPx{2026, 976, 2426, 1276}));
+        CHECK(flip_tl.right <= primary.right && flip_tl.bottom <= primary.bottom);
+
+        // Negative-origin rotated secondary monitor (-1600, -484, 0, 2076).
+        const mag::RectPx secondary{-1600, -484, 0, 2076};
+        const mag::RectPx neg_mid =
+            mag::compute_floating_lens_rect(mag::PointPx{-900, 200}, win, secondary, 24);
+        CHECK(neg_mid == (mag::RectPx{-876, 224, -476, 524}));
+
+        // Near right seam of secondary monitor (x = -50): flips left to stay on secondary.
+        const mag::RectPx neg_flip =
+            mag::compute_floating_lens_rect(mag::PointPx{-50, 200}, win, secondary, 24);
+        CHECK(neg_flip == (mag::RectPx{-474, 224, -74, 524}));
+        CHECK(neg_flip.left >= secondary.left && neg_flip.right <= secondary.right);
+
+        // Oversized window larger than monitor clamps cleanly to origin edge.
+        const mag::RectPx huge = mag::compute_floating_lens_rect(
+            mag::PointPx{500, 500}, mag::SizePx{3000, 2000}, primary, 24);
+        CHECK(huge.left == primary.left && huge.top == primary.top);
+
+        // Edge-dwell recovery docks the lens around the parked cursor, rather
+        // than flipping it beside the pointer. The pointer must remain inside
+        // the Win32 half-open window rect on all four edges, including a
+        // negative-origin secondary display.
+        const auto check_docked_edges = [&](mag::RectPx work) {
+            const mag::Px mid_x = work.left + mag::width_of(work) / 2;
+            const mag::Px mid_y = work.top + mag::height_of(work) / 2;
+            const mag::PointPx edge_cursors[] = {
+                {work.left + 2, mid_y},
+                {work.right - 2, mid_y},
+                {mid_x, work.top + 2},
+                {mid_x, work.bottom - 2},
+            };
+            for (const mag::PointPx cursor : edge_cursors) {
+                const mag::RectPx docked =
+                    mag::compute_floating_lens_docked_rect(cursor, win, work);
+                CHECK(docked.left <= cursor.x && cursor.x < docked.right &&
+                      docked.top <= cursor.y && cursor.y < docked.bottom &&
+                      mag::width_of(docked) == win.width &&
+                      mag::height_of(docked) == win.height);
+            }
+        };
+        check_docked_edges(primary);
+        check_docked_edges(mag::RectPx{-1600, -484, 0, 2076});
+    }
+
+    // --- PassThrough -> EdgeArmed -> Interactive recovery with follow ticks ---
+    {
+        RecordingBus bus;
+        FakeOverlay overlay;
+        FakeCapture capture;
+        mag::InteractionStateMachine fsm(bus, overlay, capture);
+        fsm.request_toggle();
+        CHECK(fsm.state() == mag::InteractionState::Interactive);
+        fsm.request_pass_through(true);
+        CHECK(fsm.state() == mag::InteractionState::PassThrough);
+        // Dwell below threshold stays PassThrough.
+        CHECK(fsm.on_edge_dwell(200, 500) == mag::InteractionState::PassThrough);
+        // Reaching threshold arms EdgeArmed; follow-only tick (has_dwell=false)
+        // must not disarm it; clicking the overlay returns to Interactive.
+        CHECK(fsm.on_edge_dwell(500, 500) == mag::InteractionState::EdgeArmed);
+        CHECK(fsm.dispatch(mag::make_event(mag::CursorSampled{mag::PointPx{50, 50}, 0, false})) ==
+              mag::InteractionState::EdgeArmed);
+        CHECK(fsm.on_window_interaction() == mag::InteractionState::Interactive);
+    }
+
+    // --- Freeze tile coverage: every monitor intersecting visible_src is required ---
+    {
+        const std::vector<mag::OutputRectPx> outputs{
+            {0, mag::RectPx{0, 0, 2560, 1440}},
+            {1, mag::RectPx{-1600, -484, 0, 2076}},
+        };
+        // Primary only
+        const auto on_primary =
+            mag::required_outputs_for_region(mag::RectPx{100, 100, 420, 340}, outputs);
+        CHECK(on_primary.size() == 1 && on_primary[0] == 0);
+
+        // Secondary only (negative coordinates)
+        const auto on_secondary =
+            mag::required_outputs_for_region(mag::RectPx{-900, 100, -500, 400}, outputs);
+        CHECK(on_secondary.size() == 1 && on_secondary[0] == 1);
+
+        // Cross-monitor seam spans both outputs -> both are required
+        const auto cross =
+            mag::required_outputs_for_region(mag::RectPx{-100, 100, 100, 300}, outputs);
+        CHECK(cross.size() == 2 && cross[0] == 0 && cross[1] == 1);
+
+        // Touching edge only (zero overlap width) does not pull in adjacent monitor
+        const auto edge_touch =
+            mag::required_outputs_for_region(mag::RectPx{0, 100, 200, 300}, outputs);
+        CHECK(edge_touch.size() == 1 && edge_touch[0] == 0);
+
+        // Dead zone outside all monitors requires 0 outputs (cannot freeze blank)
+        const auto dead_zone =
+            mag::required_outputs_for_region(mag::RectPx{200, 1600, 400, 1800}, outputs);
+        CHECK(dead_zone.empty());
+
+        // Empty region requires 0 outputs
+        CHECK(mag::required_outputs_for_region(mag::RectPx{10, 10, 10, 10}, outputs).empty());
+
+        // FreezeFailed localised strings exist in both languages
+        mag::set_language(mag::Language::Chinese);
+        CHECK(mag::tr(mag::Str::FreezeFailed)[0] != L'\0');
+        mag::set_language(mag::Language::English);
+        CHECK(mag::tr(mag::Str::FreezeFailed)[0] != L'\0');
+        mag::set_language(mag::Language::Chinese);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1330,6 +1539,7 @@ int main() {
     test_hostile_config_input();
     test_multimonitor_dead_zone_snap();
     test_v110_features();
+    test_v120_features();
     test_viewport();
     test_ratio_lock();
     test_hotkey_text();

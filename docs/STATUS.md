@@ -1,15 +1,45 @@
 # Status
 
-_Last updated: 2026-12-01 (v1.1.0 release packaged: `dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`)._
+_Last updated: 2026-12-02 (fixed-window Follow Cursor zoom contract and Floating Lens edge-click recovery; final build, package, and live-desktop checks recorded below.)_
 
 ## Where the project stands
 
-**v1.1.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.1.0.zip`, published as GitHub Release `v1.1.0`). It ships the multi-monitor P0 fixes (`377a90f`) plus the v1.1.0 Tier-1 features (`995bed2`: B1 high-frequency hotkeys, B2 Follow Cursor / Lens mode with real GPU cursor overlay, B3 per-user launch at startup + start minimized to tray / `--minimized`). Next-iteration improvement directions (v1.1.x / v1.2.0) are tracked in [docs/ROADMAP.md](ROADMAP.md).
+**v1.2.0 is built, verified on the live asymmetric dual-monitor desktop, and packaged** (`dist/ScreenMagnifier.exe` + `dist/ScreenMagnifier-1.2.0.zip`). It lands all P0/P1/P2 items from [docs/ROADMAP.md](ROADMAP.md) plus pre-release hardening while keeping the 125% DPI settings window at `1315×990` (`≤ 1035px` budget, zero clipping / zero overlap in ZH & EN):
+- **P0**: Live `show_border` hot-update (`RenderService::set_show_border`); bare `Backspace`/`Delete` hotkey unbinding (`Unbound` + OS hotkey release); UI entries for `target_fps` (including **Follow screen refresh rate** `0` / `30` / `60` / `120`, reading per-monitor `DEVMODEW.dmDisplayFrequency` in `topology.cpp`), RoundedRectangle `selection_corner_radius_px` slider, and `start_in_pass_through`; refreshed `docs/settings.png`.
+- **P1**: GPU deep-copy **Freeze Frame** (owned `D3D11_USAGE_DEFAULT` tile copies requiring every monitor tile intersecting the magnified source region to copy cleanly via `required_outputs_for_region()`, bounded retries + `FreezeFailed` notice, frozen cursor snapshot, amber border indicator, transient runtime state) & **Copy magnified view** (`CF_DIB` 32-bit `BI_RGB` bottom-up backbuffer readback opened with valid overlay `HWND`, checked Win32 return codes, un-premultiplied over white); live **Window Opacity** (`20%–100%`) via DirectComposition premultiplied alpha; `ToggleFreeze = 22` and `CopyMagnified = 23` appended after `ToggleFollowCursor = 21` (default `Unbound`).
+- **P2 & Hardening**: **Centre crosshair** (HLSL hollow dual-tone, default off); **Floating Lens** sub-mode (`compute_floating_lens_rect` with edge-flip and multi-monitor negative-coordinate support; zoom resizes the lens around the selected source area; cursor tracking continues during `PassThrough`; dwelling on the active work-area edge docks the lens under the pointer for recovery; `EdgeArmed`/`Frozen` hold its position; fixed window position restores on exit); **Reading colour filters** (`Normal / Invert / GrayHighContrast` in HLSL); **Interactive overlay right-click menu** reusing `TrayIcon` command IDs (`1001..1010`); **narrow-screen / high-DPI horizontal scrolling** (`WM_HSCROLL` / `WM_MOUSEHWHEEL` + `min_track_w` floor); per-output **complete capture-failure diagnostics** surfaced in `AppHost::refresh_status()`; and deterministic startup ordering (`MagHostPumpWindow` + initial overlay geometry applied before `MagControlWindow`).
+
+### Review follow-up (2026-12-02)
+
+- Copy requests now retain every completion callback through rendering, fail pending requests when the renderer stops or cannot initialize, and reject new requests after shutdown. Frozen frames own a copied cursor handle and invalidate the cursor texture cache before releasing it.
+- The settings window now verifies horizontal and vertical scrolling independently. The package verifier follows the version in `tools/make_zip.py` and uses pointer-sized Toolhelp handles.
+- This follow-up passed `build.sh test` (4043 checks), `build.sh release`, `build.sh package`, `tools/check_resources.py`, `verify_package.py`, and `verify_v120.py --layout-only`. The first full live-desktop retry passed every check except Floating Lens movement because cursor injection was temporarily denied. After cursor input became available, a fresh `verify_v120.py --require-live-desktop` run passed all 37 checks, including live edge tracking/flip, pass-through pinning, edge-dwell recovery, three CF_DIB copy routes, and clipboard-busy failure handling. The harness's eight clipboard formats and contents were snapshotted and verified identical after restoration; the original cursor position was restored.
+
+### Floating Lens follow-up (2026-12-02)
+
+- Floating Lens now keeps tracking while click-through is enabled. Edge-dwell recovery watches the active monitor work-area edge; once armed, the lens docks under the parked pointer and retains the same dwell zone until the user clicks or leaves it. Zoom and preset changes resize the output to keep the selected source aperture visible at the chosen factor.
+- Added live regressions for pass-through movement, zoom-driven resizing, and edge recovery. Fresh validation passed: all 4043 core checks, `build.sh release`, `build.sh package`, resource checks, `verify_package.py`, and `verify_v120.py --require-live-desktop` with no skipped checks.
+
+### Follow Cursor zoom and edge-click follow-up (2026-12-02)
+
+- Restored the v1.1 contract for fixed-window Follow Cursor: zoom and preset changes update magnification while preserving the current output size. Fixed-region mode and Floating Lens still fit the window to the selected source at the chosen factor.
+- Edge-dwell recovery now centres the Floating Lens on the parked cursor and clamps it to the active work area. This keeps the cursor inside the half-open window rectangle at left/right/top/bottom edges, including negative-origin displays. Added eight pure geometry checks and live right-edge dwell/click recovery; the existing live test covers left-edge recovery.
+- The generated package README now documents continued Floating Lens tracking during pass-through and the work-area-edge recovery gesture.
+- Fresh validation: `build.sh test` (4051 checks), `build.sh release`, `build.sh package`, `tools/check_resources.py dist/ScreenMagnifier.exe`, `verify_v110.py --require-live-cursor` (0 skipped), `verify_v120.py --require-live-desktop` (0 skipped), `verify_package.py`, and `verify_features.py` all passed.
+
+### Final verification and harness cleanup (2026-12-02)
+
+- A fresh v1.1 live run confirmed the fixed-window Follow Cursor contract: zoom changed from `4×` to `5×` while the output stayed `2048×1104`; cursor sampling also passed on a negative-coordinate monitor.
+- The v1.2 live zoom check now derives expected lens dimensions from the selected source bounds and Q16 factor. On the current live desktop it verified `4× → 5× → 4×`, with the lens changing from the test's `400×300` viewport to `1600×1200`, then returning to the factor-based `1280×960`. This avoids comparing against the unrelated fixed-window size captured before entering Follow Cursor.
+- The fresh `verify_v120.py --require-live-desktop` run passed with **0 skipped**, including live pass-through tracking, left- and right-edge dwell/click recovery, clipboard copy routes, freeze pixels, and lossless fixed-position restoration. Its exit checks confirmed that the original configuration, cursor position, and clipboard formats/data were restored and no magnifier process remained.
+- `verify_features.py` now snapshots and verifies the original configuration and cursor position, refuses to start over an existing magnifier, and checks that its test processes are gone. Its fresh run passed with **0 assertion failures** and confirmed both restorations.
+- Final run results: `./build.sh test` **4051 checks passed**; `./build.sh release` succeeded; `./build.sh package` succeeded and produced the `0.56 MB` v1.2.0 archive; standalone resource validation, `verify_package.py`, `verify_v110.py --require-live-cursor`, `verify_v120.py --require-live-desktop`, and `verify_features.py` all passed.
 
 ```
 package:    ./build.sh package      -> dist/ScreenMagnifier.exe + .zip
 build:      ./build.sh release
 tests:      ./build.sh test
+            python tests/verify_v120.py --require-live-desktop
             python tests/verify_v110.py --require-live-cursor
             python tests/verify_multimonitor.py --require-pixels
             python tests/verify_package.py
@@ -23,24 +53,30 @@ tests:      ./build.sh test
             python tests/profile_cpu.py
 ```
 
-### Green, as of this revision
+### Recorded validation
 
 | Suite | Result |
 |---|---|
-| `build.sh test` | **3957 / 3957** core checks pass (+435 checks for B1 22-action indices/uniqueness/legacy upgrade, B2 cursor-centred geometry & dwell isolation, cursor overlay dest mapping, B3 config round-trip) |
-| `verify_v110.py --require-live-cursor` | **PASS (0 skipped)** on live asymmetric dual monitors: OS registration (`Ctrl+Alt+G/F`, `Ctrl+Alt+Shift+1..4`, `Ctrl+Alt+Z` free); 22 hotkey fields; ZH/EN 8-card layout (`1315×1002`, zero clip/overlap); `PickRegion` & `RecallSlot1/2`; Follow Cursor live tracking on primary `(600,400)` and rotated secondary `(-800,796)` with 0 px error, fixed output window, zoom-in-place, lossless restore & unpolluted slots 1~4; Show cursor & Scale cursor controls/enable-gating/persistence; `HKCU\...\Run` write/quote/delete; `--minimized` & `start_minimized_to_tray` silent launch at **0.00 %** idle CPU + tray wake-up |
+| `build.sh test` | **4051 / 4051** core checks pass (+94 checks over v1.1.0: 24-action indices `0..23`, default Unbound `22..23`, `target_fps=0`/opacity/color_filter/crosshair/floating-lens validation & round-trip, `compute_floating_lens_rect` edge-flip & negative-coord multi-monitor geometry, four-edge docked-lens cursor containment, `PassThrough → EdgeArmed → Interactive` dwell recovery, `required_outputs_for_region` cross-monitor freeze tile coverage & `FreezeFailed` strings) |
+| `verify_v120.py --require-live-desktop` | **PASS (0 skipped)** on the live asymmetric dual-monitor desktop. Includes ZH/EN layout, both scrollbar axes, hotkey unbind, FPS/corner controls, live freeze pixels, CF_DIB copy via hotkey/settings/tray, clipboard-busy failure, opacity/color/crosshair, Floating Lens tracking/zoom sizing/edge flip/pass-through tracking/left- and right-work-area edge recovery with click restoration/lossless position restoration, and pass-through cold start. |
+| `verify_v110.py --require-live-cursor` | **PASS (0 skipped)** on live asymmetric dual monitors; fixed-window Follow Cursor zoom kept the output at `2048×1104` while factor changed from `4×` to `5×`. |
 | `verify_multimonitor.py --require-pixels` | **PASS (4/4, 0 skipped)** on live asymmetric dual monitors (`DXGI Desktop Duplication x2`) |
-| `verify_picker.py` | **PASS (3/3)** on live asymmetric dual monitors |
-| `verify_resolutions.py` | **39 / 39** (1.0.4 baseline; negative virtual-origin crop offset fixed in harness) |
-| `verify_rotation.py` | **PASS at orientations 90 and 270**, pixel-exact at 2× (mean abs diff 0.00); 180 refused by driver |
-| `verify_features.py` | **PASS (16/16)** on live asymmetric dual monitors (`1315×959` landscape settings window, `0.00/ch` ZH→EN fresh-paint match, scrollbar reachability) |
+| `verify_picker.py` | **PASS (3/3)** on live asymmetric dual monitors (v1.2.0 pre-hardening run; picker code unchanged since) |
+| `verify_resolutions.py` | **39 / 39** (v1.0.4 baseline; not re-run in v1.2.0) |
+| `verify_rotation.py` | **PASS at orientations 90 and 270**, pixel-exact at 2× (mean abs diff 0.00); 180 refused by driver (v1.0.4 baseline; not re-run in v1.2.0) |
+| `verify_features.py` | **PASS (16/16)** on live asymmetric dual monitors (`1315×990` landscape settings window, `0.00/ch` ZH→EN fresh-paint match, vertical scrollbar reachability) |
 | `verify_runtime.py` | **PASS (22/22)** acceptance checks on live desktop |
 | `verify_visual.py` | **PASS (5/5)** on live asymmetric dual monitors (`DXGI Desktop Duplication x2`) |
-| `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off (1.0.4 baseline) |
-| `verify_stress.py` | **PASS** — 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged |
-| `verify_package.py` | **v1.1.0 archive verified** (`ScreenMagnifier-1.1.0.zip` 0.54 MB: zip integrity OK, UTF-8 BOM `README.txt` 5717 chars, 14/14 Windows system DLL imports, 0 missing; run `python tests/verify_package.py` on active desktop for unpacked live-screenshot launch) |
-| `tools/check_resources.py` | **PASS** on freshly packaged `dist/ScreenMagnifier.exe`: 7 icons, group icon 1, manifest 1 (version `1.1.0.0`); shell reports the icon |
+| `measure_perf.py` | idle 43.9 MB / 0.00 % CPU; running **4.69 %** CPU (gate < 10 %); released to 3.1 MB when switched off (v1.0.4 baseline; not re-run in v1.2.0) |
+| `verify_stress.py` | **PASS** — 15 show/hide cycles, frames climbing; `WM_DISPLAYCHANGE` acknowledged (v1.2.0 pre-hardening run) |
+| `verify_package.py` | **PASS** on live desktop (`dist/ScreenMagnifier-1.2.0.zip` 0.56 MB: unpacked launch, live magnification, UTF-8 BOM `README.txt`, Windows system DLL imports only) |
+| `tools/check_resources.py` | **PASS** on freshly packaged `dist/ScreenMagnifier.exe`: 7 icons, group icon 1, manifest 1 (version `1.2.0.0`); shell reports the icon |
 
+### Known verification boundaries (not live-hardware tested)
+
+- **Physical heterogeneous dual-GPU hardware**: both attached displays on the test machine connect to `Adapter[0]` (RTX 4060), so the cross-adapter DXGI staging bridge in `dxgi_capture.cpp` is verified by code inspection rather than physical dual-GPU capture.
+- **Live Windows system-wide 100% / 150% / 200% DPI switching**: live desktop tests ran at native `125%` primary (`2560×1440`) + `150%` secondary (`1600×2560` rot=270); narrow-viewport horizontal scroll reachability was verified by shrinking `MagControlWindow` to its `min_track_w` floor (`543px`) in `verify_v120.py`, rather than toggling Windows global DPI across all four scale factors.
+- **Display mode ladder & CPU benchmark (`verify_resolutions.py`, `verify_rotation.py --sweep`, `measure_perf.py`)**: retained from the v1.0.4 baseline and not re-executed in this v1.2.0 pass (180° orientation remains refused by the display driver).
 ## The v1.1.0 Tier-1 revision (Scheme B, 2026-12-01)
 
 * **B1 — High-frequency global hotkeys (`events.h`, `event_bus.cpp`, `config.*`, `i18n.*`, `app_host.cpp`, `control_window.cpp`)**:

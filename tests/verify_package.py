@@ -1,6 +1,6 @@
 """Prove the shipped archive works when someone else unpacks it.
 
-What gets sent is `dist/ScreenMagnifier-1.1.0.zip`, not this repository, so the
+What gets sent is the versioned archive in `dist`, not this repository, so the
 thing that has to be verified is the archive: unpacked somewhere with nothing
 else in it, started from there, and driven far enough to show a magnified
 picture.
@@ -26,6 +26,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -36,13 +37,22 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ARCHIVE = ROOT / "dist" / "ScreenMagnifier-1.1.0.zip"
+VERSION_SOURCE = (ROOT / "tools" / "make_zip.py").read_text(encoding="utf-8")
+VERSION_MATCH = re.search(r'^VERSION = "([^"]+)"$', VERSION_SOURCE, re.MULTILINE)
+if VERSION_MATCH is None:
+    raise RuntimeError("could not read VERSION from tools/make_zip.py")
+VERSION = VERSION_MATCH.group(1)
+ARCHIVE = ROOT / "dist" / f"ScreenMagnifier-{VERSION}.zip"
 CONFIG_DIR = Path(os.environ.get("APPDATA", "")) / "Magnifier"
 # Where a Chinese recipient is most likely to unpack it.
-UNPACK_AS = "屏幕放大镜 1.1.0"
+UNPACK_AS = f"屏幕放大镜 {VERSION}"
 
 u = ctypes.WinDLL("user32", use_last_error=True)
 k = ctypes.WinDLL("kernel32")
+k.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+k.CreateToolhelp32Snapshot.restype = wt.HANDLE
+k.CloseHandle.argtypes = [wt.HANDLE]
+k.CloseHandle.restype = wt.BOOL
 
 u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
@@ -78,6 +88,12 @@ def thread_ids(pid):
                     ("th32OwnerProcessID", wt.DWORD), ("tpBasePri", ctypes.c_long),
                     ("tpDeltaPri", ctypes.c_long), ("dwFlags", wt.DWORD)]
     snap, out, te = k.CreateToolhelp32Snapshot(0x4, 0), [], TE()
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        return out
+    k.Thread32First.argtypes = [wt.HANDLE, ctypes.POINTER(TE)]
+    k.Thread32First.restype = wt.BOOL
+    k.Thread32Next.argtypes = [wt.HANDLE, ctypes.POINTER(TE)]
+    k.Thread32Next.restype = wt.BOOL
     te.dwSize = ctypes.sizeof(te)
     if k.Thread32First(snap, ctypes.byref(te)):
         while True:
@@ -197,9 +213,9 @@ def main() -> int:
 
         # --- a first run, so the defaults are what is being judged --------
         if CONFIG_DIR.exists():
-            saved_config = CONFIG_DIR.with_name("Magnifier.verify_package")
-            if saved_config.exists():
-                shutil.rmtree(saved_config, ignore_errors=True)
+            saved_config = CONFIG_DIR.with_name(
+                f"Magnifier.verify_package.{os.getpid()}"
+            )
             shutil.move(str(CONFIG_DIR), str(saved_config))
 
         p = subprocess.Popen([str(exe)], cwd=str(work))
@@ -262,12 +278,16 @@ def main() -> int:
             p.kill()
             failures += 1
     finally:
+        if 'p' in dir() and p.poll() is None:
+            p.kill()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
         if saved_config is not None:
             shutil.rmtree(CONFIG_DIR, ignore_errors=True)
             shutil.move(str(saved_config), str(CONFIG_DIR))
         shutil.rmtree(work_root, ignore_errors=True)
-        if 'p' in dir() and p.poll() is None:
-            p.kill()
 
     print("\n" + ("PASS" if failures == 0 else f"FAIL: {failures} problem(s)"))
     return failures

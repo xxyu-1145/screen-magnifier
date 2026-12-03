@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -78,8 +79,19 @@ public:
         // drawing one tile per backend, so cross-screen magnification needs no
         // CPU-side stitching.
         std::vector<ICaptureBackend*> captures;
+        // Every monitor output in the current topology so Freeze Frame knows
+        // which tiles are required to cover the magnified source region even
+        // before a monitor has delivered its first frame.
+        std::vector<OutputRectPx> expected_outputs;
+        // Called on the render thread if a freeze request cannot capture all
+        // required monitor tiles after bounded retries (must only post events
+        // or touch atomics).
+        std::function<void()> on_freeze_failed;
         int target_fps{60};
         ScaleFilter filter{ScaleFilter::Auto};
+        int window_opacity_pct{100};
+        ColorFilter color_filter{ColorFilter::Normal};
+        bool show_crosshair{false};
         bool show_border{true};
         bool show_cursor{true};
         bool scale_cursor{true};
@@ -108,8 +120,21 @@ public:
     void set_target_fps(int fps) noexcept;
     void set_filter(ScaleFilter filter) noexcept;
     void set_exclude_from_capture(bool enable) noexcept;
+    void set_show_border(bool enable) noexcept;
+    void set_opacity_pct(int pct) noexcept;
+    void set_color_filter(ColorFilter filter) noexcept;
+    void set_show_crosshair(bool enable) noexcept;
     void set_show_cursor(bool enable) noexcept;
     void set_scale_cursor(bool enable) noexcept;
+    void set_frozen(bool frozen) noexcept;
+    bool is_frozen() const noexcept;
+
+    // Captures the next rendered swap-chain backbuffer on the render thread
+    // and places it onto the Windows clipboard as a 32-bit CF_DIB. The
+    // completion callbacks normally run on the render thread (and must only
+    // post events or touch thread-safe state). Requests submitted after the
+    // renderer has stopped fail immediately on the caller's thread.
+    void request_copy_to_clipboard(std::function<void(bool ok, int width, int height)> on_done);
 
     RenderStats stats() const noexcept;
     std::string adapter_description() const;

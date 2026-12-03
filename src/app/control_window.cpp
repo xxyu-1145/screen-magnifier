@@ -67,6 +67,10 @@ enum : int {
     kIdOutputFit = 1033,
     kIdKeepAspect = 1034,
     kIdSizeSlider = 1035,
+    kIdCornerSlider = 1040,
+    kIdCornerValue = 1041,
+    kIdOpacitySlider = 1042,
+    kIdOpacityValue = 1043,
     kIdSelectionSlotFirst = 1050,
     kIdSaveSelection = 1054,
     kIdHotkeyFirst = 1100,
@@ -75,18 +79,25 @@ enum : int {
     kIdEdgeDwellEnable = 1202,
     kIdEdgeDwellMs = 1203,
     kIdFollowCursor = 1204,
+    kIdFloatingLens = 1205,
     kIdFilterFirst = 1210,
+    kIdFpsFirst = 1214,
     kIdExcludeCapture = 1220,
     kIdShowBorder = 1221,
     kIdShowCursor = 1222,
     kIdScaleCursor = 1223,
+    kIdShowCrosshair = 1224,
     kIdLaunchAtStartup = 1230,
     kIdStartMinimized = 1231,
+    kIdStartInPassThrough = 1232,
+    kIdColorFilterFirst = 1240,
     kIdPickRegion = 1300,
     kIdStartStop = 1301,
     kIdSaveSettings = 1302,
     kIdQuit = 1303,
     kIdRestoreDefaults = 1304,
+    kIdFreezeFrame = 1305,
+    kIdCopyImage = 1306,
     kIdStatusLine = 1400,
 };
 
@@ -105,6 +116,8 @@ constexpr UINT kMsgSliderMoved = WM_APP + 12;  // wparam = position
 // control asks for it rather than carrying a copy that can go stale.
 constexpr UINT kMsgSliderRange = WM_APP + 13;  // lparam = slider, returns MAKELONG(lo, hi)
 constexpr UINT kMsgSizeMoved = WM_APP + 14;    // wparam = output width in pixels
+constexpr UINT kMsgCornerMoved = WM_APP + 15;  // wparam = corner radius in pixels
+constexpr UINT kMsgOpacityMoved = WM_APP + 16; // wparam = opacity percent (20..100)
 
 // Fires shortly after typing stops in the factor box, so a number takes effect
 // without the user having to press anything.
@@ -125,14 +138,20 @@ constexpr SelectionShape kShapeOrder[4] = {
 const ScaleFilter kFilterOrder[4] = {ScaleFilter::Auto, ScaleFilter::Point,
                                      ScaleFilter::Bilinear, ScaleFilter::Bicubic};
 
+constexpr int kFpsPresets[4] = {kTargetFpsAuto, 30, 60, 120};
+
+const ColorFilter kColorFilterOrder[3] = {ColorFilter::Normal, ColorFilter::Invert,
+                                          ColorFilter::GrayHighContrast};
+
 // Display order in the two hotkey cards is decoupled from HotkeyAction's enum
-// values so appending new actions after Quit (= 15) keeps stable indices while
-// keeping related actions grouped visually (11 + 11 rows).
+// values so appending new actions keeps stable 0..21 indices while keeping
+// related actions grouped visually (12 + 12 rows).
 constexpr HotkeyAction kHk1Order[] = {
     HotkeyAction::ToggleMagnifier,
     HotkeyAction::TogglePassThrough,
     HotkeyAction::ToggleFollowCursor,
-    HotkeyAction::PickRegion,
+    HotkeyAction::ToggleFreeze,
+    HotkeyAction::CopyMagnified,
     HotkeyAction::CycleShape,
     HotkeyAction::ZoomIn,
     HotkeyAction::ZoomOut,
@@ -143,6 +162,7 @@ constexpr HotkeyAction kHk1Order[] = {
 };
 
 constexpr HotkeyAction kHk2Order[] = {
+    HotkeyAction::PickRegion,
     HotkeyAction::RecallSlot1,
     HotkeyAction::RecallSlot2,
     HotkeyAction::RecallSlot3,
@@ -309,7 +329,12 @@ SliderRange slider_range(HWND slider) {
 }
 
 UINT slider_moved_message(HWND slider) {
-    return GetDlgCtrlID(slider) == kIdSizeSlider ? kMsgSizeMoved : kMsgSliderMoved;
+    switch (GetDlgCtrlID(slider)) {
+        case kIdSizeSlider: return kMsgSizeMoved;
+        case kIdCornerSlider: return kMsgCornerMoved;
+        case kIdOpacitySlider: return kMsgOpacityMoved;
+        default: return kMsgSliderMoved;
+    }
 }
 
 void slider_paint(HWND slider) {
@@ -324,10 +349,12 @@ void slider_paint(HWND slider) {
         return;
     }
 
+    const bool enabled = IsWindowEnabled(slider) != FALSE;
     const int pos = slider_position(slider);
     const SliderRange range = slider_range(slider);
     const int span = std::max(1, range.hi - range.lo);
-    const float t = static_cast<float>(pos - range.lo) / static_cast<float>(span);
+    const float t = std::clamp(static_cast<float>(pos - range.lo) / static_cast<float>(span),
+                               0.0f, 1.0f);
     const float thumb_r = h * 0.32f;
     const float track_h = std::max(3.0f, h * 0.11f);
     const float track_y = h * 0.5f - track_h * 0.5f;
@@ -342,35 +369,37 @@ void slider_paint(HWND slider) {
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
 
         const Theme& th = theme();
-        // The bitmap starts fully transparent, and a transparent pixel blitted
-        // onto a plain window DC comes out black; the card colour goes down
-        // first so the control matches the surface it sits on.
         SolidBrush backdrop(th.card);
         g.FillRectangle(&backdrop, 0, 0, w, h);
         fill_round(g, Gdiplus::RectF(track_x0, track_y, track_x1 - track_x0, track_h),
                    track_h * 0.5f, Gdiplus::Color(255, 0xDB, 0xE0, 0xEA));
         if (thumb_x - track_x0 > 0.5f) {
+            const Gdiplus::Color fill_top =
+                enabled ? th.accent : Gdiplus::Color(255, 0xB8, 0xC0, 0xCE);
+            const Gdiplus::Color fill_bot =
+                enabled ? Gdiplus::Color(255, 0x2E, 0x66, 0xD0)
+                        : Gdiplus::Color(255, 0xA8, 0xB2, 0xC2);
             fill_round_vertical(g, Gdiplus::RectF(track_x0, track_y, thumb_x - track_x0, track_h),
-                                track_h * 0.5f, th.accent,
-                                Gdiplus::Color(255, 0x2E, 0x66, 0xD0));
+                                track_h * 0.5f, fill_top, fill_bot);
         }
 
         const Gdiplus::RectF knob{thumb_x - thumb_r, h * 0.5f - thumb_r, thumb_r * 2.0f,
                                   thumb_r * 2.0f};
-        // A shadow under the knob, then the knob: white body, accent ring.
         for (int i = 4; i >= 1; --i) {
             const float grow = static_cast<float>(i) * 1.0f;
             GraphicsPath ring;
             ring.AddEllipse(knob.X - grow, knob.Y - grow + 1.2f, knob.Width + 2 * grow,
                             knob.Height + 2 * grow);
-            SolidBrush shadow(Gdiplus::Color(22, 0x1B, 0x24, 0x38));
+            SolidBrush shadow(Gdiplus::Color(enabled ? 22 : 10, 0x1B, 0x24, 0x38));
             g.FillPath(&shadow, &ring);
         }
         GraphicsPath knob_path;
         knob_path.AddEllipse(knob);
-        SolidBrush body(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+        SolidBrush body(enabled ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF)
+                                : Gdiplus::Color(255, 0xF1, 0xF3, 0xF7));
         g.FillPath(&body, &knob_path);
-        Pen ring_pen(th.accent, std::max(1.6f, h * 0.075f));
+        Pen ring_pen(enabled ? th.accent : Gdiplus::Color(255, 0xB8, 0xC0, 0xCE),
+                     std::max(1.6f, h * 0.075f));
         g.DrawPath(&ring_pen, &knob_path);
     }
 
@@ -410,6 +439,7 @@ LRESULT CALLBACK slider_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
             }
             return 0;
         case WM_LBUTTONDOWN:
+            if (!IsWindowEnabled(hwnd)) return 0;
             SetCapture(hwnd);
             slider_set_from_x(hwnd, GET_X_LPARAM(lparam));
             return 0;
@@ -420,6 +450,7 @@ LRESULT CALLBACK slider_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
         case WM_SETCURSOR:
+            if (!IsWindowEnabled(hwnd)) break;
             SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));  // IDC_HAND
             return TRUE;
         case WM_KILLFOCUS:
@@ -739,6 +770,9 @@ struct ControlWindow::Impl {
     // Keep-region buttons and the button that stores the current one.
     HWND slot[kSelectionSlotCount]{};
     HWND save_selection{nullptr};
+    HWND corner_caption{nullptr};
+    HWND corner_slider{nullptr};
+    HWND corner_value{nullptr};
 
     HWND out_caption{nullptr};
     HWND out_w_label{nullptr};
@@ -750,6 +784,9 @@ struct ControlWindow::Impl {
     HWND out_keep{nullptr};
     // Drags the window size, keeping the window's middle where it is.
     HWND out_size_slider{nullptr};
+    HWND opacity_caption{nullptr};
+    HWND opacity_slider{nullptr};
+    HWND opacity_value{nullptr};
 
     HWND hk_caption{nullptr};
     HWND hk_caption2{nullptr};
@@ -760,6 +797,7 @@ struct ControlWindow::Impl {
     HWND pass_through{nullptr};
     HWND strict{nullptr};
     HWND follow_cursor{nullptr};
+    HWND floating_lens{nullptr};
     HWND dwell_check{nullptr};
     HWND dwell_ms{nullptr};
     HWND dwell_unit{nullptr};
@@ -767,18 +805,26 @@ struct ControlWindow::Impl {
     HWND rnd_caption{nullptr};
     HWND filter_caption{nullptr};
     HWND filter[4]{};
+    HWND fps_caption{nullptr};
+    HWND fps_btn[4]{};
+    HWND cfilter_caption{nullptr};
+    HWND cfilter_btn[3]{};
     HWND exclude{nullptr};
     HWND border{nullptr};
     HWND show_cursor{nullptr};
     HWND scale_cursor{nullptr};
+    HWND show_crosshair{nullptr};
 
     HWND startup_caption{nullptr};
     HWND launch_startup{nullptr};
     HWND start_minimized{nullptr};
+    HWND start_pass_through{nullptr};
 
     HWND status_text{nullptr};
     HWND pick{nullptr};
     HWND startstop{nullptr};
+    HWND freeze_btn{nullptr};
+    HWND copy_btn{nullptr};
     HWND save{nullptr};
     HWND quit{nullptr};
     HWND restore{nullptr};
@@ -798,9 +844,10 @@ struct ControlWindow::Impl {
     // control out of reach.
     int min_track_w{0};
     int min_track_h{0};
-    // Vertical scroll position of the whole layout, header included. Nonzero
-    // only while the client is shorter than the content -- see
-    // layout_controls(), which owns the arithmetic.
+    // Vertical and horizontal scroll positions of the whole layout, header
+    // included. Nonzero only while the client is smaller than the content --
+    // see layout_controls(), which owns the arithmetic.
+    int scroll_x{0};
     int scroll_y{0};
     // True while the factor box owns the keyboard. The window syncs several
     // times a second, which would otherwise overwrite the number as it is typed.
@@ -820,6 +867,8 @@ struct ControlWindow::Impl {
     bool have_synced{false};
     int last_out_w{-1};
     int last_out_h{-1};
+    int corner_max{120};
+    bool last_frozen{false};
     InteractionState last_state{InteractionState::Off};
     std::unordered_map<int, bool> checks;
 
@@ -878,7 +927,8 @@ void ControlWindow::create(HINSTANCE instance, Callbacks callbacks,
     // painting and clips children, which is what actually stops the flicker.
     hwnd_ = CreateWindowExW(0, kWndClass, tr(Str::AppTitle),
                             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
-                                WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
+                                WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN | WS_HSCROLL |
+                                WS_VSCROLL,
                             CW_USEDEFAULT, CW_USEDEFAULT, 900, 620, nullptr, nullptr, instance,
                             this);
     if (!hwnd_) {
@@ -972,6 +1022,11 @@ void ControlWindow::build_controls() {
         s.slot[i] = ownerdraw(label, kIdSelectionSlotFirst + i, ButtonKind::Segment);
     }
     s.save_selection = ownerdraw(tr(Str::SaveSelection), kIdSaveSelection, ButtonKind::Secondary);
+    s.corner_caption = make(L"STATIC", tr(Str::CornerRadius), base, 0, kIdLabel);
+    s.corner_slider = make(L"STATIC", L"", SS_NOTIFY, 0, kIdCornerSlider);
+    SetWindowLongPtrW(s.corner_slider, GWLP_USERDATA, 16);
+    SetWindowSubclass(s.corner_slider, &slider_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+    s.corner_value = make(L"STATIC", L"16px", SS_RIGHT | SS_CENTERIMAGE, 0, kIdCornerValue);
 
     // --- output window ---
     s.out_caption = make(L"STATIC", tr(Str::SectionWindow), base, 0, kIdLabel);
@@ -988,6 +1043,11 @@ void ControlWindow::build_controls() {
     SetWindowLongPtrW(s.out_size_slider, GWLP_USERDATA, kMinOutputEdgePx);
     SetWindowSubclass(s.out_size_slider, &slider_subclass, 1,
                       reinterpret_cast<DWORD_PTR>(this));
+    s.opacity_caption = make(L"STATIC", tr(Str::Opacity), base, 0, kIdLabel);
+    s.opacity_slider = make(L"STATIC", L"", SS_NOTIFY, 0, kIdOpacitySlider);
+    SetWindowLongPtrW(s.opacity_slider, GWLP_USERDATA, 100);
+    SetWindowSubclass(s.opacity_slider, &slider_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+    s.opacity_value = make(L"STATIC", L"100%", SS_RIGHT | SS_CENTERIMAGE, 0, kIdOpacityValue);
 
     // --- hotkeys ---
     s.hk_caption = make(L"STATIC", tr(Str::SectionHotkeysView), base, 0, kIdLabel);
@@ -1004,6 +1064,7 @@ void ControlWindow::build_controls() {
     s.pass_through = ownerdraw(tr(Str::PassThroughNow), kIdPassThrough, ButtonKind::Secondary);
     s.strict = ownerdraw(tr(Str::StrictCompat), kIdStrictCompat, ButtonKind::Checkbox);
     s.follow_cursor = ownerdraw(tr(Str::FollowCursor), kIdFollowCursor, ButtonKind::Checkbox);
+    s.floating_lens = ownerdraw(tr(Str::FloatingLens), kIdFloatingLens, ButtonKind::Checkbox);
     s.dwell_check = ownerdraw(tr(Str::EdgeDwell), kIdEdgeDwellEnable, ButtonKind::Checkbox);
     s.dwell_ms = make(L"EDIT", L"500", edit | ES_NUMBER, edit_ex, kIdEdgeDwellMs);
     s.dwell_unit = make(L"STATIC", tr(Str::EdgeDwellUnit), base, 0, kIdLabel);
@@ -1014,14 +1075,28 @@ void ControlWindow::build_controls() {
     for (int i = 0; i < 4; ++i) {
         s.filter[i] = ownerdraw(L"", kIdFilterFirst + i, ButtonKind::Segment);
     }
+    s.fps_caption = make(L"STATIC", tr(Str::TargetFps), base, 0, kIdLabel);
+    s.fps_btn[0] = ownerdraw(tr(Str::FpsFollowScreen), kIdFpsFirst, ButtonKind::Segment);
+    s.fps_btn[1] = ownerdraw(L"30", kIdFpsFirst + 1, ButtonKind::Segment);
+    s.fps_btn[2] = ownerdraw(L"60", kIdFpsFirst + 2, ButtonKind::Segment);
+    s.fps_btn[3] = ownerdraw(L"120", kIdFpsFirst + 3, ButtonKind::Segment);
+    s.cfilter_caption = make(L"STATIC", tr(Str::ColorFilterLabel), base, 0, kIdLabel);
+    s.cfilter_btn[0] = ownerdraw(tr(Str::ColorNormal), kIdColorFilterFirst, ButtonKind::Segment);
+    s.cfilter_btn[1] =
+        ownerdraw(tr(Str::ColorInvert), kIdColorFilterFirst + 1, ButtonKind::Segment);
+    s.cfilter_btn[2] =
+        ownerdraw(tr(Str::ColorHighContrast), kIdColorFilterFirst + 2, ButtonKind::Segment);
     s.exclude = ownerdraw(tr(Str::ExcludeCapture), kIdExcludeCapture, ButtonKind::Checkbox);
     s.border = ownerdraw(tr(Str::ShowBorder), kIdShowBorder, ButtonKind::Checkbox);
     s.show_cursor = ownerdraw(tr(Str::ShowCursor), kIdShowCursor, ButtonKind::Checkbox);
     s.scale_cursor = ownerdraw(tr(Str::ScaleCursor), kIdScaleCursor, ButtonKind::Checkbox);
+    s.show_crosshair = ownerdraw(tr(Str::ShowCrosshair), kIdShowCrosshair, ButtonKind::Checkbox);
 
     // --- startup ---
     s.startup_caption = make(L"STATIC", tr(Str::SectionStartup), base, 0, kIdLabel);
     s.launch_startup = ownerdraw(tr(Str::LaunchAtStartup), kIdLaunchAtStartup, ButtonKind::Checkbox);
+    s.start_pass_through =
+        ownerdraw(tr(Str::StartInPassThrough), kIdStartInPassThrough, ButtonKind::Checkbox);
     s.start_minimized =
         ownerdraw(tr(Str::StartMinimized), kIdStartMinimized, ButtonKind::Checkbox);
 
@@ -1030,15 +1105,19 @@ void ControlWindow::build_controls() {
         make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0, kIdStatusLine);
     s.pick = ownerdraw(tr(Str::PickRegion), kIdPickRegion, ButtonKind::Secondary);
     s.startstop = ownerdraw(tr(Str::StartMagnifier), kIdStartStop, ButtonKind::Primary);
+    s.freeze_btn = ownerdraw(tr(Str::FreezeFrame), kIdFreezeFrame, ButtonKind::Secondary);
+    s.copy_btn = ownerdraw(tr(Str::CopyImage), kIdCopyImage, ButtonKind::Secondary);
     s.save = ownerdraw(tr(Str::SaveSettings), kIdSaveSettings, ButtonKind::Secondary);
     s.quit = ownerdraw(tr(Str::Quit), kIdQuit, ButtonKind::Secondary);
     s.restore = ownerdraw(tr(Str::RestoreDefaults), kIdRestoreDefaults, ButtonKind::Secondary);
 
-    HWND buttons[] = {s.lang[0],        s.lang[1],         s.out_apply,     s.out_fit,
-                      s.pass_through,   s.follow_cursor,   s.pick,          s.startstop,
-                      s.save,           s.quit,            s.restore,       s.exclude,
-                      s.border,         s.show_cursor,     s.scale_cursor,  s.strict,
-                      s.dwell_check,    s.out_keep,        s.launch_startup, s.start_minimized};
+    HWND buttons[] = {s.lang[0],          s.lang[1],          s.out_apply,         s.out_fit,
+                      s.pass_through,     s.follow_cursor,    s.floating_lens,     s.pick,
+                      s.startstop,        s.freeze_btn,       s.copy_btn,          s.save,
+                      s.quit,             s.restore,          s.save_selection,    s.exclude,
+                      s.border,           s.show_cursor,      s.scale_cursor,      s.show_crosshair,
+                      s.strict,           s.dwell_check,      s.out_keep,          s.launch_startup,
+                      s.start_minimized,  s.start_pass_through};
     for (HWND h : buttons) {
         if (h) SetWindowSubclass(h, &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
     }
@@ -1047,12 +1126,26 @@ void ControlWindow::build_controls() {
             SetWindowSubclass(s.preset[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
         }
     }
+    for (int i = 0; i < kSelectionSlotCount; ++i) {
+        if (s.slot[i]) {
+            SetWindowSubclass(s.slot[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+        }
+    }
     for (int i = 0; i < 4; ++i) {
         if (s.shape[i]) {
             SetWindowSubclass(s.shape[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
         }
         if (s.filter[i]) {
             SetWindowSubclass(s.filter[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+        }
+        if (s.fps_btn[i]) {
+            SetWindowSubclass(s.fps_btn[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (s.cfilter_btn[i]) {
+            SetWindowSubclass(s.cfilter_btn[i], &button_subclass, 1,
+                              reinterpret_cast<DWORD_PTR>(this));
         }
     }
     for (std::size_t i = 0; i < kHotkeyCount; ++i) {
@@ -1104,6 +1197,7 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     const int pad = scaled(18, dpi);
     const int card_pad = scaled(12, dpi);
     const int row = scaled(26, dpi);
+    const int hk_row = scaled(23, dpi);
     const int gap = scaled(8, dpi);
     const int title_h = scaled(20, dpi);
     int chord_w = scaled(140, dpi);
@@ -1182,13 +1276,13 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     constexpr int hk2_rows = static_cast<int>(sizeof(kHk2Order) / sizeof(kHk2Order[0]));
 
     const int h_zoom = field_h + slider_h + gap + preset_h + gap + field_h + 2 * card_pad;
-    const int h_shape = title_h + seg_h + gap + row + 2 * card_pad;
-    const int h_output = title_h + 3 * row + slider_h + 3 * gap + 2 * card_pad;
-    const int h_act = title_h + 4 * row + 3 * gap + 2 * card_pad;
-    const int h_rnd = title_h + 5 * row + 4 * gap + 2 * card_pad;
+    const int h_shape = title_h + seg_h + gap + row + gap + slider_h + 2 * card_pad;
+    const int h_output = title_h + 2 * row + 2 * slider_h + 3 * gap + 2 * card_pad;
+    const int h_act = title_h + 3 * row + 2 * gap + 2 * card_pad;
+    const int h_rnd = title_h + 7 * row + 6 * gap + 2 * card_pad;
     const int h_startup = title_h + 2 * row + gap + 2 * card_pad;
-    const int h_hk1 = title_h + hk1_rows * row + 2 * card_pad;
-    const int h_hk2 = title_h + hk2_rows * row + 2 * card_pad;
+    const int h_hk1 = title_h + hk1_rows * hk_row + 2 * card_pad;
+    const int h_hk2 = title_h + hk2_rows * hk_row + 2 * card_pad;
 
     enum CardIndex { kHk1, kHk2, kZoom, kOutput, kAct, kRnd, kShape, kStartup, kCardCount };
     const int heights[kCardCount] = {h_hk1, h_hk2, h_zoom,  h_output,
@@ -1201,19 +1295,18 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
 
     // --- which card goes in which column -----------------------------------
     //
-    // Fixed rather than packed. A settings window that rearranges itself when
-    // the language changes is worse than one that is occasionally a little
-    // taller than it needs to be, and this 8-card split keeps all three columns
-    // balanced (~625 / ~570 / ~571 at 96 DPI).
+    // Fixed rather than packed so switching language never shuffles cards.
+    // Rebalanced across all three columns (~691 / ~630 / ~728 px at 125 % DPI)
+    // to keep the whole 8-card window comfortably under 3/4 of the work area.
     const int card_col[kCardCount] = {
-        2,  // kHk1     chords for display and zoom (11 rows)
-        1,  // kHk2     chords for window and regions (11 rows)
+        2,  // kHk1     chords for display and zoom (12 rows)
+        1,  // kHk2     chords for window and regions (12 rows)
         0,  // kZoom
         1,  // kOutput
-        2,  // kAct     interaction + follow cursor
+        2,  // kAct     interaction + follow cursor / floating lens
         0,  // kRnd
         0,  // kShape
-        0,  // kStartup launch at startup + start minimized to tray
+        2,  // kStartup launch at startup + pass-through + start minimized
     };
     int col_used[kColumns] = {0, 0, 0};
     int col_cards[kColumns] = {0, 0, 0};
@@ -1241,18 +1334,24 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         if (slack > 0) body_gap += std::min(scaled(18, dpi), slack / most_gaps);
     }
 
-    // A work area shorter than the natural layout used to strand the footer's
-    // buttons below the fold, with WM_GETMINMAXINFO forbidding the only height
-    // that fit. The window now scrolls as one unit -- header, cards and footer
-    // all shift together, so nothing scrolls under a fixed band and no child
-    // ever overlaps another. The header carries the offset; everything below
-    // derives its position from it.
+    // A work area smaller than the natural layout used to strand controls out
+    // of reach, with WM_GETMINMAXINFO forbidding the only size that fit. The
+    // window now scrolls as one unit along either axis -- header, cards and
+    // footer all shift together, so nothing scrolls under a fixed band and no
+    // child ever overlaps another.
+    const bool hscrollable = !resize_window && client_w > 0 && natural > client_w;
+    if (hscrollable) {
+        s.scroll_x = std::clamp(s.scroll_x, 0, natural - client_w);
+    } else {
+        s.scroll_x = 0;
+    }
     const bool scrollable = !resize_window && client_h > 0 && natural_h > client_h;
     if (scrollable) {
         s.scroll_y = std::clamp(s.scroll_y, 0, natural_h - client_h);
     } else {
         s.scroll_y = 0;
     }
+    const int dx = -s.scroll_x;
     const int dy = -s.scroll_y;
 
     auto place = [&](HWND h, int x, int top, int w, int hgt) {
@@ -1263,17 +1362,18 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     s.content_height = 0;
 
     // --- header, spanning every column ---
-    s.header = RECT{0, dy, width, header_h + dy};
+    s.header = RECT{dx, dy, width + dx, header_h + dy};
     {
         const int toggle_w = scaled(72, dpi);
         const int toggle_h = scaled(32, dpi);
-        const int toggle_y = (s.header.bottom - toggle_h) / 2;
+        const int toggle_y = s.header.top + (header_h - toggle_h) / 2;
         const int restore_w = scaled(108, dpi);
-        const int restore_x = width - pad - 2 * toggle_w - 2 * gap - restore_w;
-        place(s.title, pad, 0, std::max(scaled(140, dpi), restore_x - gap - pad), header_h);
-        place(s.restore, restore_x, toggle_y, restore_w, toggle_h);
-        place(s.lang[0], width - pad - 2 * toggle_w - gap, toggle_y, toggle_w, toggle_h);
-        place(s.lang[1], width - pad - toggle_w, toggle_y, toggle_w, toggle_h);
+        const int restore_rel_x = width - pad - 2 * toggle_w - 2 * gap - restore_w;
+        place(s.title, dx + pad, dy, std::max(scaled(140, dpi), restore_rel_x - gap - pad),
+              header_h);
+        place(s.restore, dx + restore_rel_x, toggle_y, restore_w, toggle_h);
+        place(s.lang[0], dx + width - pad - 2 * toggle_w - gap, toggle_y, toggle_w, toggle_h);
+        place(s.lang[1], dx + width - pad - toggle_w, toggle_y, toggle_w, toggle_h);
     }
 
     int col_y[kColumns];
@@ -1282,7 +1382,7 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
 
     auto next_card = [&](int index) {
         const int c = card_col[index];
-        const int x = pad + c * (col_w + col_gap);
+        const int x = dx + pad + c * (col_w + col_gap);
         const RECT r{x, col_y[c], x + col_w, col_y[c] + heights[index]};
         col_y[c] = r.bottom + body_gap;
         body_bottom = std::max(body_bottom, static_cast<int>(r.bottom));
@@ -1343,36 +1443,50 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
             place(s.slot[i], in.left + i * (slot_w + slot_gap), slot_y, slot_w, row);
         }
         place(s.save_selection, in.right - save_w, slot_y, save_w, row);
+
+        const int corner_y = slot_y + row + gap;
+        const int clabel_w = scaled(48, dpi);
+        const int cval_w = scaled(44, dpi);
+        place(s.corner_caption, in.left, corner_y, clabel_w, slider_h);
+        place(s.corner_slider, in.left + clabel_w + gap, corner_y,
+              std::max(scaled(60, dpi), iw - clabel_w - cval_w - 2 * gap), slider_h);
+        place(s.corner_value, in.right - cval_w, corner_y, cval_w, slider_h);
     }
 
-    // --- output window: caption, then the two fields, then the buttons ------
+    // --- output window: dimensions + apply, size slider, fit + aspect, opacity ---
     {
         const RECT in = card_in(next_card(kOutput));
         const int iw = in.right - in.left;
         int cy = in.top;
         place(s.out_caption, in.left, cy, iw, title_h);
         cy += title_h;
-        const int lw = scaled(40, dpi);
-        const int fw = scaled(72, dpi);
+        const int lw = scaled(42, dpi);
+        const int fw = scaled(56, dpi);
+        const int field_gap = scaled(6, dpi);
         int cx = in.left;
         place(s.out_w_label, cx, cy, lw, row);
         cx += lw;
         place(s.out_w, cx, cy, fw, row);
-        cx += fw + gap;
+        cx += fw + field_gap;
         place(s.out_h_label, cx, cy, lw, row);
         cx += lw;
         place(s.out_h, cx, cy, fw, row);
+        cx += fw + field_gap;
+        place(s.out_apply, cx, cy, std::max<int>(scaled(54, dpi), static_cast<int>(in.right) - cx),
+              row);
         cy += row + gap;
-        // The drag bar sits between the numbers it drives and the buttons that
-        // commit them, so it reads as a third way to set the same value.
         place(s.out_size_slider, in.left, cy, iw, slider_h);
         cy += slider_h + gap;
-        const int apply_w = scaled(84, dpi);
-        place(s.out_apply, in.left, cy, apply_w, row);
-        place(s.out_fit, in.left + apply_w + gap, cy,
-              std::max(scaled(60, dpi), iw - apply_w - gap), row);
+        const int fit_w = (iw - gap) / 2;
+        place(s.out_fit, in.left, cy, fit_w, row);
+        place(s.out_keep, in.left + fit_w + gap, cy, iw - fit_w - gap, row);
         cy += row + gap;
-        place(s.out_keep, in.left, cy, iw, row);
+        const int olabel_w = scaled(56, dpi);
+        const int oval_w = scaled(44, dpi);
+        place(s.opacity_caption, in.left, cy, olabel_w, slider_h);
+        place(s.opacity_slider, in.left + olabel_w + gap, cy,
+              std::max(scaled(60, dpi), iw - olabel_w - oval_w - 2 * gap), slider_h);
+        place(s.opacity_value, in.right - oval_w, cy, oval_w, slider_h);
     }
 
     // --- interaction ---
@@ -1382,18 +1496,20 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         int cy = in.top;
         place(s.act_caption, in.left, cy, iw, title_h);
         cy += title_h;
-        const int pt_w = scaled(150, dpi);
+        const int pt_w = scaled(148, dpi);
         place(s.pass_through, in.left, cy, pt_w, row);
-        place(s.strict, in.left + pt_w + gap, cy, iw - pt_w - gap, row);
+        place(s.strict, in.left + pt_w + gap, cy, std::max(scaled(60, dpi), iw - pt_w - gap), row);
         cy += row + gap;
-        place(s.follow_cursor, in.left, cy, iw, row);
+        const int half_w = (iw - gap) / 2;
+        place(s.follow_cursor, in.left, cy, half_w, row);
+        place(s.floating_lens, in.left + half_w + gap, cy, iw - half_w - gap, row);
         cy += row + gap;
-        place(s.dwell_check, in.left, cy, iw, row);
-        cy += row + gap;
-        const int dwell_w = scaled(76, dpi);
-        place(s.dwell_ms, in.left, cy, dwell_w, row);
-        place(s.dwell_unit, in.left + dwell_w + gap, cy,
-              std::max(scaled(60, dpi), iw - dwell_w - gap), row);
+        const int dwell_chk_w = scaled(112, dpi);
+        const int dwell_w = scaled(64, dpi);
+        place(s.dwell_check, in.left, cy, dwell_chk_w, row);
+        place(s.dwell_ms, in.left + dwell_chk_w + gap, cy, dwell_w, row);
+        place(s.dwell_unit, in.left + dwell_chk_w + dwell_w + 2 * gap, cy,
+              std::max(scaled(36, dpi), iw - dwell_chk_w - dwell_w - 2 * gap), row);
     }
 
     // --- rendering ---
@@ -1403,14 +1519,31 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         int cy = in.top;
         place(s.rnd_caption, in.left, cy, iw, title_h);
         cy += title_h;
-        place(s.filter_caption, in.left, cy, iw, row);
-        cy += row + gap;
-        const int fgap = scaled(6, dpi);
-        const int fw = (iw - 3 * fgap) / 4;
+        const int rlabel_w = scaled(44, dpi);
+        const int seg_x = in.left + rlabel_w + scaled(6, dpi);
+        const int seg_iw = std::max<int>(scaled(120, dpi), static_cast<int>(in.right) - seg_x);
+        const int fgap = scaled(5, dpi);
+
+        place(s.filter_caption, in.left, cy, rlabel_w, row);
+        const int fw4 = (seg_iw - 3 * fgap) / 4;
         for (int i = 0; i < 4; ++i) {
-            place(s.filter[i], in.left + i * (fw + fgap), cy, fw, row);
+            place(s.filter[i], seg_x + i * (fw4 + fgap), cy, fw4, row);
         }
         cy += row + gap;
+
+        place(s.fps_caption, in.left, cy, rlabel_w, row);
+        for (int i = 0; i < 4; ++i) {
+            place(s.fps_btn[i], seg_x + i * (fw4 + fgap), cy, fw4, row);
+        }
+        cy += row + gap;
+
+        place(s.cfilter_caption, in.left, cy, rlabel_w, row);
+        const int fw3 = (seg_iw - 2 * fgap) / 3;
+        for (int i = 0; i < 3; ++i) {
+            place(s.cfilter_btn[i], seg_x + i * (fw3 + fgap), cy, fw3, row);
+        }
+        cy += row + gap;
+
         place(s.exclude, in.left, cy, iw, row);
         cy += row + gap;
         place(s.border, in.left, cy, iw, row);
@@ -1418,6 +1551,8 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         const int half_w = (iw - gap) / 2;
         place(s.show_cursor, in.left, cy, half_w, row);
         place(s.scale_cursor, in.left + half_w + gap, cy, iw - half_w - gap, row);
+        cy += row + gap;
+        place(s.show_crosshair, in.left, cy, half_w, row);
     }
 
     // --- startup ---
@@ -1427,7 +1562,9 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         int cy = in.top;
         place(s.startup_caption, in.left, cy, iw, title_h);
         cy += title_h;
-        place(s.launch_startup, in.left, cy, iw, row);
+        const int left_w = (iw - gap) * 46 / 100;
+        place(s.launch_startup, in.left, cy, left_w, row);
+        place(s.start_pass_through, in.left + left_w + gap, cy, iw - left_w - gap, row);
         cy += row + gap;
         place(s.start_minimized, in.left, cy, iw, row);
     }
@@ -1439,9 +1576,9 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         const int first = in.top + title_h;
         for (int i = 0; i < hk1_rows; ++i) {
             const auto idx = static_cast<std::size_t>(kHk1Order[i]);
-            const int y = first + i * row;
-            place(s.hk_label[idx], in.left, y, label_w, row);
-            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, row);
+            const int y = first + i * hk_row;
+            place(s.hk_label[idx], in.left, y, label_w, hk_row);
+            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, hk_row);
         }
     }
     {
@@ -1450,9 +1587,9 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         const int first = in.top + title_h;
         for (int i = 0; i < hk2_rows; ++i) {
             const auto idx = static_cast<std::size_t>(kHk2Order[i]);
-            const int y = first + i * row;
-            place(s.hk_label[idx], in.left, y, label_w, row);
-            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, row);
+            const int y = first + i * hk_row;
+            place(s.hk_label[idx], in.left, y, label_w, hk_row);
+            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, hk_row);
         }
     }
 
@@ -1467,44 +1604,50 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         int top = s.content_height;
         if (client_h > 0) top = std::max(top, client_h - footer_h);
         int cy = top + gap;
-        place(s.status_text, pad, cy, width - 2 * pad, status_h);
+        place(s.status_text, dx + pad, cy, width - 2 * pad, status_h);
         cy += status_h + scaled(8, dpi);
-        const int button_w = scaled(122, dpi);
-        const int primary_w = scaled(152, dpi);
-        place(s.pick, pad, cy, button_w, button_h);
-        place(s.startstop, pad + button_w + gap, cy, primary_w, button_h);
-        place(s.quit, width - pad - button_w, cy, button_w, button_h);
-        place(s.save, width - pad - 2 * button_w - gap, cy, button_w, button_h);
+        const int button_w = scaled(116, dpi);
+        const int primary_w = scaled(144, dpi);
+        const int tool_w = scaled(106, dpi);
+        int lx = dx + pad;
+        place(s.pick, lx, cy, button_w, button_h);
+        lx += button_w + gap;
+        place(s.startstop, lx, cy, primary_w, button_h);
+        lx += primary_w + gap;
+        place(s.freeze_btn, lx, cy, tool_w, button_h);
+        lx += tool_w + gap;
+        place(s.copy_btn, lx, cy, tool_w, button_h);
+        place(s.quit, dx + width - pad - button_w, cy, button_w, button_h);
+        place(s.save, dx + width - pad - 2 * button_w - gap, cy, button_w, button_h);
     }
 
-    // The window is resizable, so record the smallest frame this arrangement
-    // still fits in; WM_GETMINMAXINFO enforces it, because below this the
-    // cards in a column would start to overlap. Height is the exception: the
-    // window scrolls, so it may shrink below the natural height down to a
-    // floor that keeps the header, the footer and a row of cards visible.
+    // Both axes scroll cleanly when the window is smaller than the natural
+    // 3-column canvas (e.g. narrow work areas or 150%/200% DPI scaling), so
+    // WM_GETMINMAXINFO enforces a usable single-column / header+footer floor
+    // rather than forbidding a size that fits on screen.
+    const int min_client_w =
+        std::min(natural, std::max(scaled(420, dpi), col_min + 2 * pad));
     const int min_client_h =
         std::min(natural_h, std::max(scaled(360, dpi), header_h + footer_h + scaled(80, dpi)));
-    RECT minimum{0, 0, natural, min_client_h};
+    RECT minimum{0, 0, min_client_w, min_client_h};
     AdjustWindowRectEx(&minimum, static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_STYLE)), FALSE,
                        static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_EXSTYLE)));
-    s.min_track_w = minimum.right - minimum.left;
-    s.min_track_h = minimum.bottom - minimum.top;
+    s.min_track_w = std::min(work_w, static_cast<int>(minimum.right - minimum.left));
+    s.min_track_h = std::min(work_h, static_cast<int>(minimum.bottom - minimum.top));
 
     if (resize_window && !sized_once_) {
         sized_once_ = true;
+        const int max_w = std::max(scaled(440, dpi), work_w - scaled(20, dpi));
         const int max_h = std::max(scaled(400, dpi), work_h - scaled(40, dpi));
 
-        // The full natural height, footer included. content_height stops at
-        // the cards; the old code sized to that and only landed on the right
-        // height because WM_GETMINMAXINFO clamped the request back up to the
-        // natural minimum -- a clamp this window no longer has, now that a
-        // short height is legal and scrolls.
-        RECT frame{0, 0, std::min(width, work_w - scaled(20, dpi)),
-                   std::min(natural_h, max_h)};
+        // The full natural size, footer included, clamped strictly within the
+        // work area so narrow screens and high DPI (150%/200%) open inside the
+        // desktop with scrollbars available rather than overflowing off-screen.
+        RECT frame{0, 0, std::min(width, max_w), std::min(natural_h, max_h)};
         AdjustWindowRectEx(&frame, static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_STYLE)), FALSE,
                            static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_EXSTYLE)));
-        const int w = frame.right - frame.left;
-        const int h = frame.bottom - frame.top;
+        const int w = std::min(work_w, static_cast<int>(frame.right - frame.left));
+        const int h = std::min(work_h, static_cast<int>(frame.bottom - frame.top));
         const int x = work.left + (work_w - w) / 2;
         const int y = work.top + (work_h - h) / 2;
         SetWindowPos(hwnd_, nullptr, std::max(static_cast<int>(work.left), x),
@@ -1512,18 +1655,52 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
-    // The scrollbar mirrors the scroll math above. Hidden whenever the content
-    // fits, so ordinary screens never see it.
+    // The scrollbars mirror the scroll math above. Avoid calling SetScrollInfo
+    // when a bar is not needed, because Win32 treats nMax as inclusive and
+    // would transiently show the bar and trigger nested WM_SIZE cycles.
     if (!resize_window && client_h > 0) {
-        SCROLLINFO si{};
-        si.cbSize = sizeof(si);
-        si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-        si.nMin = 0;
-        si.nMax = natural_h;
-        si.nPage = static_cast<UINT>(std::max(1, client_h));
-        si.nPos = s.scroll_y;
-        SetScrollInfo(hwnd_, SB_VERT, &si, FALSE);
-        ShowScrollBar(hwnd_, SB_VERT, natural_h > client_h);
+        const bool need_v = natural_h > client_h;
+        if (need_v) {
+            SCROLLINFO si{};
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            si.nMin = 0;
+            si.nMax = std::max(0, natural_h - 1);
+            si.nPage = static_cast<UINT>(std::max(1, client_h));
+            si.nPos = s.scroll_y;
+            SetScrollInfo(hwnd_, SB_VERT, &si, FALSE);
+        }
+        LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        const LONG_PTR next_style = need_v ? (style | WS_VSCROLL) : (style & ~WS_VSCROLL);
+        if (style != next_style) {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, next_style);
+            SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                             SWP_FRAMECHANGED);
+        }
+        ShowScrollBar(hwnd_, SB_VERT, need_v);
+    }
+    if (!resize_window && client_w > 0) {
+        const bool need_h = natural > client_w;
+        if (need_h) {
+            SCROLLINFO si{};
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            si.nMin = 0;
+            si.nMax = std::max(0, natural - 1);
+            si.nPage = static_cast<UINT>(std::max(1, client_w));
+            si.nPos = s.scroll_x;
+            SetScrollInfo(hwnd_, SB_HORZ, &si, FALSE);
+        }
+        LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        const LONG_PTR next_style = need_h ? (style | WS_HSCROLL) : (style & ~WS_HSCROLL);
+        if (style != next_style) {
+            SetWindowLongPtrW(hwnd_, GWL_STYLE, next_style);
+            SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                             SWP_FRAMECHANGED);
+        }
+        ShowScrollBar(hwnd_, SB_HORZ, need_h);
     }
 }
 
@@ -1616,6 +1793,10 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                     checked = cfg_.factor_q16 == cfg_.presets[id - kIdPresetFirst];
                 } else if (id >= kIdFilterFirst && id < kIdFilterFirst + 4) {
                     checked = cfg_.scale_filter == kFilterOrder[id - kIdFilterFirst];
+                } else if (id >= kIdFpsFirst && id < kIdFpsFirst + 4) {
+                    checked = cfg_.target_fps == kFpsPresets[id - kIdFpsFirst];
+                } else if (id >= kIdColorFilterFirst && id < kIdColorFilterFirst + 3) {
+                    checked = cfg_.color_filter == kColorFilterOrder[id - kIdColorFilterFirst];
                 } else if (id >= kIdLangFirst && id < kIdLangFirst + 2) {
                     checked = (id == kIdLangFirst && cfg_.language == Language::Chinese) ||
                               (id == kIdLangFirst + 1 && cfg_.language == Language::English);
@@ -1637,7 +1818,10 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                                control == s.hk_caption2 ||
                                control == s.act_caption || control == s.rnd_caption ||
                                control == s.startup_caption ||
-                               control == s.filter_caption || control == s.dwell_unit;
+                               control == s.filter_caption || control == s.fps_caption ||
+                               control == s.cfilter_caption || control == s.corner_caption ||
+                               control == s.corner_value || control == s.opacity_caption ||
+                               control == s.opacity_value || control == s.dwell_unit;
             COLORREF colour = muted ? RGB(0x68, 0x71, 0x82) : RGB(0x1B, 0x20, 0x2B);
             SetTextColor(dc, colour);
 
@@ -1669,11 +1853,18 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             const HWND which = reinterpret_cast<HWND>(lparam);
             int lo = kSliderMin;
             int hi = kSliderMax;
-            if (GetDlgCtrlID(which) == kIdSizeSlider) {
+            const int cid = GetDlgCtrlID(which);
+            if (cid == kIdSizeSlider) {
                 // Anywhere from the smallest window the controller will accept
                 // up to the full width of the desktop.
                 lo = kMinOutputEdgePx;
                 hi = std::max<int>(lo + 1, s.desktop.width);
+            } else if (cid == kIdCornerSlider) {
+                lo = 0;
+                hi = std::max<int>(1, s.corner_max);
+            } else if (cid == kIdOpacitySlider) {
+                lo = 20;
+                hi = 100;
             }
             return MAKELONG(lo, hi);
         }
@@ -1681,6 +1872,24 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
         case kMsgSizeMoved:
             apply_size_slider(static_cast<Px>(static_cast<int>(wparam)));
             return 0;
+
+        case kMsgCornerMoved: {
+            const Px radius = static_cast<Px>(std::clamp(static_cast<int>(wparam), 0, s.corner_max));
+            wchar_t buf[24];
+            std::swprintf(buf, 24, L"%dpx", static_cast<int>(radius));
+            set_text(s.corner_value, buf);
+            if (callbacks_.on_corner_radius_changed) callbacks_.on_corner_radius_changed(radius);
+            return 0;
+        }
+
+        case kMsgOpacityMoved: {
+            const int pct = std::clamp(static_cast<int>(wparam), 20, 100);
+            wchar_t buf[24];
+            std::swprintf(buf, 24, L"%d%%", pct);
+            set_text(s.opacity_value, buf);
+            if (callbacks_.on_opacity_changed) callbacks_.on_opacity_changed(pct);
+            return 0;
+        }
 
         case WM_COMMAND:
             on_command(LOWORD(wparam), HIWORD(wparam));
@@ -1728,20 +1937,88 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             return 0;
         }
 
-        case WM_MOUSEWHEEL: {
-            // The wheel reaches the focused window; scroll only when there is
-            // somewhere to go, and pass it through otherwise.
+        case WM_HSCROLL: {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const int line = scaled(36, dpi_for(hwnd));
+            const int page = std::max(line, static_cast<int>(rc.right) - 1);
+            SCROLLINFO si{};
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_ALL;
+            GetScrollInfo(hwnd, SB_HORZ, &si);
+            int target = s.scroll_x;
+            switch (LOWORD(wparam)) {
+                case SB_LINELEFT: target -= line; break;
+                case SB_LINERIGHT: target += line; break;
+                case SB_PAGELEFT: target -= page; break;
+                case SB_PAGERIGHT: target += page; break;
+                case SB_LEFT: target = 0; break;
+                case SB_RIGHT: target = static_cast<int>(si.nMax); break;
+                case SB_THUMBTRACK:
+                case SB_THUMBPOSITION: target = static_cast<int>(si.nTrackPos); break;
+                default: break;
+            }
+            const int max_x =
+                std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage) + 1);
+            target = std::clamp(target, 0, max_x);
+            if (target == s.scroll_x) return 0;
+            s.scroll_x = target;
+            layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+
+        case WM_MOUSEHWHEEL: {
             SCROLLINFO si{};
             si.cbSize = sizeof(si);
             si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-            GetScrollInfo(hwnd, SB_VERT, &si);
+            GetScrollInfo(hwnd, SB_HORZ, &si);
             const int scroll_max =
-                std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage));
-            const bool anywhere = s.scroll_y > 0 || s.scroll_y < scroll_max;
-            if (!anywhere) break;
+                std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage) + 1);
+            if (scroll_max <= 0) break;
             const int ticks = static_cast<short>(HIWORD(wparam)) / WHEEL_DELTA;
-            const int step = scaled(26, dpi_for(hwnd)) * 3;
-            s.scroll_y = std::clamp(s.scroll_y - ticks * step, 0, scroll_max);
+            const int step = scaled(36, dpi_for(hwnd)) * 3;
+            const int next = std::clamp(s.scroll_x + ticks * step, 0, scroll_max);
+            if (next == s.scroll_x) return 0;
+            s.scroll_x = next;
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
+            InvalidateRect(hwnd, nullptr, TRUE);
+            return 0;
+        }
+
+        case WM_MOUSEWHEEL: {
+            // The wheel reaches the focused window; scroll vertically by
+            // default, or horizontally when Shift is held or only horizontal
+            // scrolling is active.
+            const bool shift_held = (LOWORD(wparam) & MK_SHIFT) != 0;
+            SCROLLINFO vsi{};
+            vsi.cbSize = sizeof(vsi);
+            vsi.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            GetScrollInfo(hwnd, SB_VERT, &vsi);
+            const int v_max =
+                std::max(0, static_cast<int>(vsi.nMax) - static_cast<int>(vsi.nPage) + 1);
+            const bool v_anywhere = s.scroll_y > 0 || s.scroll_y < v_max;
+
+            SCROLLINFO hsi{};
+            hsi.cbSize = sizeof(hsi);
+            hsi.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            GetScrollInfo(hwnd, SB_HORZ, &hsi);
+            const int h_max =
+                std::max(0, static_cast<int>(hsi.nMax) - static_cast<int>(hsi.nPage) + 1);
+            const bool h_anywhere = s.scroll_x > 0 || s.scroll_x < h_max;
+
+            const int ticks = static_cast<short>(HIWORD(wparam)) / WHEEL_DELTA;
+            if ((shift_held && h_anywhere) || (!v_anywhere && h_anywhere)) {
+                const int step = scaled(36, dpi_for(hwnd)) * 3;
+                s.scroll_x = std::clamp(s.scroll_x - ticks * step, 0, h_max);
+            } else if (v_anywhere) {
+                const int step = scaled(26, dpi_for(hwnd)) * 3;
+                s.scroll_y = std::clamp(s.scroll_y - ticks * step, 0, v_max);
+            } else {
+                break;
+            }
             RECT rc{};
             GetClientRect(hwnd, &rc);
             layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
@@ -1762,7 +2039,9 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left, suggested->bottom - suggested->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
-            layout_controls(0, 0, false);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
             InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
@@ -1915,6 +2194,20 @@ void ControlWindow::on_command(int control_id, int notify_code) {
         return;
     }
 
+    if (control_id >= kIdFpsFirst && control_id < kIdFpsFirst + 4) {
+        if (callbacks_.on_target_fps_changed) {
+            callbacks_.on_target_fps_changed(kFpsPresets[control_id - kIdFpsFirst]);
+        }
+        return;
+    }
+
+    if (control_id >= kIdColorFilterFirst && control_id < kIdColorFilterFirst + 3) {
+        if (callbacks_.on_color_filter_changed) {
+            callbacks_.on_color_filter_changed(kColorFilterOrder[control_id - kIdColorFilterFirst]);
+        }
+        return;
+    }
+
     if (control_id >= kIdHotkeyFirst &&
         control_id < kIdHotkeyFirst + static_cast<int>(kHotkeyCount)) {
         return;  // the edit's subclass owns this
@@ -1940,6 +2233,14 @@ void ControlWindow::on_command(int control_id, int notify_code) {
             return;
         case kIdFollowCursor:
             toggle_check(kIdFollowCursor, s.follow_cursor, callbacks_.on_follow_cursor_changed);
+            if (s.floating_lens) {
+                EnableWindow(s.floating_lens, s.check_of(kIdFollowCursor));
+                InvalidateRect(s.floating_lens, nullptr, FALSE);
+            }
+            return;
+        case kIdFloatingLens:
+            toggle_check(kIdFloatingLens, s.floating_lens,
+                         callbacks_.on_follow_cursor_floating_changed);
             return;
         case kIdLaunchAtStartup:
             toggle_check(kIdLaunchAtStartup, s.launch_startup,
@@ -1948,6 +2249,10 @@ void ControlWindow::on_command(int control_id, int notify_code) {
         case kIdStartMinimized:
             toggle_check(kIdStartMinimized, s.start_minimized,
                          callbacks_.on_start_minimized_changed);
+            return;
+        case kIdStartInPassThrough:
+            toggle_check(kIdStartInPassThrough, s.start_pass_through,
+                         callbacks_.on_start_in_pass_through_changed);
             return;
         case kIdEdgeDwellEnable:
             toggle_check(kIdEdgeDwellEnable, s.dwell_check, nullptr);
@@ -2016,11 +2321,20 @@ void ControlWindow::on_command(int control_id, int notify_code) {
         case kIdScaleCursor:
             toggle_check(kIdScaleCursor, s.scale_cursor, callbacks_.on_scale_cursor_changed);
             return;
+        case kIdShowCrosshair:
+            toggle_check(kIdShowCrosshair, s.show_crosshair, callbacks_.on_show_crosshair_changed);
+            return;
         case kIdPickRegion:
             if (callbacks_.on_pick_region) callbacks_.on_pick_region();
             return;
         case kIdStartStop:
             if (callbacks_.on_toggle_magnifier) callbacks_.on_toggle_magnifier();
+            return;
+        case kIdFreezeFrame:
+            if (callbacks_.on_toggle_freeze) callbacks_.on_toggle_freeze();
+            return;
+        case kIdCopyImage:
+            if (callbacks_.on_copy_magnified) callbacks_.on_copy_magnified();
             return;
         case kIdSaveSettings:
             commit_size_edits();
@@ -2094,6 +2408,24 @@ void ControlWindow::handle_chord_key(UINT vk) {
     const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     const bool win = ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+
+    // Bare Backspace or Delete clears the binding to Unbound and releases its
+    // global hotkey registration. With a modifier (e.g. Ctrl+Alt+Backspace) it
+    // still binds normally.
+    if (!ctrl && !alt && !shift && !win && (vk == VK_BACK || vk == VK_DELETE)) {
+        std::array<HotkeyChord, kHotkeyCount> next = cfg_.hotkeys;
+        const std::size_t index = static_cast<std::size_t>(chord_capture_index_);
+        next[index] = HotkeyChord{};
+        chord_capture_index_ = -1;
+        if (callbacks_.on_chord_capture) callbacks_.on_chord_capture(false);
+        if (callbacks_.on_hotkeys_changed) {
+            callbacks_.on_hotkeys_changed(next);
+        } else {
+            cfg_.hotkeys = next;
+            refresh_hotkey_labels();
+        }
+        return;
+    }
 
     // A bare key would swallow that key everywhere; function keys are the one
     // case users expect to be allowed on their own.
@@ -2303,19 +2635,32 @@ void ControlWindow::retranslate() {
     set_text(s.out_apply, tr(Str::Apply));
     set_text(s.out_fit, tr(Str::ZoomFit));
     set_text(s.out_keep, tr(Str::KeepAspect));
+    set_text(s.corner_caption, tr(Str::CornerRadius));
+    set_text(s.opacity_caption, tr(Str::Opacity));
     set_text(s.pass_through, tr(Str::PassThroughNow));
     set_text(s.strict, tr(Str::StrictCompat));
     set_text(s.follow_cursor, tr(Str::FollowCursor));
+    set_text(s.floating_lens, tr(Str::FloatingLens));
     set_text(s.dwell_check, tr(Str::EdgeDwell));
     set_text(s.dwell_unit, tr(Str::EdgeDwellUnit));
     set_text(s.filter_caption, tr(Str::Filter));
+    set_text(s.fps_caption, tr(Str::TargetFps));
+    set_text(s.fps_btn[0], tr(Str::FpsFollowScreen));
+    set_text(s.cfilter_caption, tr(Str::ColorFilterLabel));
+    set_text(s.cfilter_btn[0], tr(Str::ColorNormal));
+    set_text(s.cfilter_btn[1], tr(Str::ColorInvert));
+    set_text(s.cfilter_btn[2], tr(Str::ColorHighContrast));
     set_text(s.exclude, tr(Str::ExcludeCapture));
     set_text(s.border, tr(Str::ShowBorder));
     set_text(s.show_cursor, tr(Str::ShowCursor));
     set_text(s.scale_cursor, tr(Str::ScaleCursor));
+    set_text(s.show_crosshair, tr(Str::ShowCrosshair));
     set_text(s.launch_startup, tr(Str::LaunchAtStartup));
     set_text(s.start_minimized, tr(Str::StartMinimized));
+    set_text(s.start_pass_through, tr(Str::StartInPassThrough));
     set_text(s.pick, tr(Str::PickRegion));
+    set_text(s.freeze_btn, tr(s.last_frozen ? Str::UnfreezeFrame : Str::FreezeFrame));
+    set_text(s.copy_btn, tr(Str::CopyImage));
     set_text(s.save, tr(Str::SaveSettings));
     set_text(s.quit, tr(Str::Quit));
     set_text(s.restore, tr(Str::RestoreDefaults));
@@ -2334,7 +2679,10 @@ void ControlWindow::retranslate() {
     refresh_filter_labels();
 
     // The labels changed width, so the layout has to be recomputed from them.
-    layout_controls(s.content_width, 0, false);
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    layout_controls(rc.right > 0 ? static_cast<int>(rc.right) : s.content_width,
+                    static_cast<int>(rc.bottom), false);
     InvalidateRect(hwnd_, nullptr, TRUE);
 }
 
@@ -2388,7 +2736,7 @@ void ControlWindow::set_capture_state(const std::string& backend, bool fallback,
 void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const RenderStats& stats,
                          const RectPx& selection_px, const RectPx& output_px,
                          const std::string& status, const std::string& capture_backend,
-                         bool capture_fallback) {
+                         bool capture_fallback, bool frozen) {
     if (!hwnd_) return;
     auto& s = *impl_;
 
@@ -2418,16 +2766,27 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
     s.checks[kIdKeepAspect] = cfg_.keep_aspect_ratio;
     s.checks[kIdStrictCompat] = cfg_.strict_compat_mode;
     s.checks[kIdFollowCursor] = cfg_.follow_cursor;
+    s.checks[kIdFloatingLens] = cfg_.follow_cursor_floating;
     s.checks[kIdEdgeDwellEnable] = cfg_.edge_dwell_enabled;
     s.checks[kIdExcludeCapture] = cfg_.exclude_self_from_capture;
     s.checks[kIdShowBorder] = cfg_.show_border;
     s.checks[kIdShowCursor] = cfg_.show_cursor;
     s.checks[kIdScaleCursor] = cfg_.scale_cursor;
+    s.checks[kIdShowCrosshair] = cfg_.show_crosshair;
     s.checks[kIdLaunchAtStartup] = cfg_.launch_at_startup;
     s.checks[kIdStartMinimized] = cfg_.start_minimized_to_tray;
+    s.checks[kIdStartInPassThrough] = cfg_.start_in_pass_through;
     button_set_checked(s.out_keep, cfg_.keep_aspect_ratio);
     button_set_checked(s.strict, cfg_.strict_compat_mode);
     button_set_checked(s.follow_cursor, cfg_.follow_cursor);
+    button_set_checked(s.floating_lens, cfg_.follow_cursor_floating);
+    if (s.floating_lens) {
+        const BOOL want_enabled = cfg_.follow_cursor ? TRUE : FALSE;
+        if (IsWindowEnabled(s.floating_lens) != want_enabled) {
+            EnableWindow(s.floating_lens, want_enabled);
+            InvalidateRect(s.floating_lens, nullptr, FALSE);
+        }
+    }
     button_set_checked(s.dwell_check, cfg_.edge_dwell_enabled);
     button_set_checked(s.exclude, cfg_.exclude_self_from_capture);
     button_set_checked(s.border, cfg_.show_border);
@@ -2440,8 +2799,45 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
             InvalidateRect(s.scale_cursor, nullptr, FALSE);
         }
     }
+    button_set_checked(s.show_crosshair, cfg_.show_crosshair);
     button_set_checked(s.launch_startup, cfg_.launch_at_startup);
     button_set_checked(s.start_minimized, cfg_.start_minimized_to_tray);
+    button_set_checked(s.start_pass_through, cfg_.start_in_pass_through);
+
+    // Corner radius slider is enabled only for RoundedRectangle.
+    const int new_corner_max =
+        std::max<int>(16, std::min(width_of(selection_px), height_of(selection_px)) / 2);
+    if (new_corner_max != s.corner_max) {
+        s.corner_max = new_corner_max;
+        if (s.corner_slider) InvalidateRect(s.corner_slider, nullptr, FALSE);
+    }
+    if (s.corner_slider) {
+        const BOOL want_corner =
+            cfg_.selection_shape == SelectionShape::RoundedRectangle ? TRUE : FALSE;
+        if (IsWindowEnabled(s.corner_slider) != want_corner) {
+            EnableWindow(s.corner_slider, want_corner);
+            InvalidateRect(s.corner_slider, nullptr, FALSE);
+        }
+        SendMessageW(s.corner_slider, kMsgSliderSet,
+                     static_cast<WPARAM>(std::clamp<int>(cfg_.selection_corner_radius_px, 0,
+                                                         s.corner_max)),
+                     0);
+    }
+    if (!have_previous || previous.selection_corner_radius_px != cfg_.selection_corner_radius_px) {
+        wchar_t cbuf[24];
+        std::swprintf(cbuf, 24, L"%dpx", static_cast<int>(cfg_.selection_corner_radius_px));
+        set_text(s.corner_value, cbuf);
+    }
+
+    if (s.opacity_slider) {
+        SendMessageW(s.opacity_slider, kMsgSliderSet,
+                     static_cast<WPARAM>(std::clamp(cfg_.window_opacity_pct, 20, 100)), 0);
+    }
+    if (!have_previous || previous.window_opacity_pct != cfg_.window_opacity_pct) {
+        wchar_t obuf[24];
+        std::swprintf(obuf, 24, L"%d%%", std::clamp(cfg_.window_opacity_pct, 20, 100));
+        set_text(s.opacity_value, obuf);
+    }
 
     if (!have_previous || previous.selection_shape != cfg_.selection_shape) {
         for (int i = 0; i < 4; ++i) InvalidateRect(s.shape[i], nullptr, FALSE);
@@ -2452,6 +2848,12 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
     }
     if (!have_previous || previous.scale_filter != cfg_.scale_filter) {
         for (int i = 0; i < 4; ++i) InvalidateRect(s.filter[i], nullptr, FALSE);
+    }
+    if (!have_previous || previous.target_fps != cfg_.target_fps) {
+        for (int i = 0; i < 4; ++i) InvalidateRect(s.fps_btn[i], nullptr, FALSE);
+    }
+    if (!have_previous || previous.color_filter != cfg_.color_filter) {
+        for (int i = 0; i < 3; ++i) InvalidateRect(s.cfilter_btn[i], nullptr, FALSE);
     }
     if (!have_previous || previous.language != cfg_.language) {
         InvalidateRect(s.lang[0], nullptr, FALSE);
@@ -2485,24 +2887,34 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
         set_text(s.startstop,
                  tr(state == InteractionState::Off ? Str::StartMagnifier : Str::StopMagnifier));
     }
+    if (!have_previous || s.last_frozen != frozen) {
+        s.last_frozen = frozen;
+        set_text(s.freeze_btn, tr(frozen ? Str::UnfreezeFrame : Str::FreezeFrame));
+        button_set_checked(s.freeze_btn, frozen);
+    }
 
     // With the magnifier off the line has to say how to turn it on: the program
     // opens with no magnified window and no explanation of what to press, which
     // is the first thing a new user meets and the first place to conclude that
     // it does not work.
     wchar_t line[512];
-    std::wstring follow_tag;
+    std::wstring tags;
     if (cfg_.follow_cursor) {
-        follow_tag = L" [";
-        follow_tag += tr(Str::StatusFollowCursor);
-        follow_tag += L"]";
+        tags += L" [";
+        tags += tr(Str::StatusFollowCursor);
+        tags += L"]";
+    }
+    if (frozen) {
+        tags += L" [";
+        tags += tr(Str::StatusFrozen);
+        tags += L"]";
     }
     std::swprintf(line, 512, L"%ls%ls   %ls %dx%d @ (%d, %d)%ls   %ls %dx%d   %.0f fps   %ls: %ls%ls",
                   tr(state_label(state)),
                   state == InteractionState::Off ? tr(Str::StatusOffHint) : L"",
                   tr(Str::StatusSelection), width_of(selection_px),
                   height_of(selection_px), selection_px.left, selection_px.top,
-                  follow_tag.c_str(),
+                  tags.c_str(),
                   tr(Str::StatusOutput), width_of(output_px), height_of(output_px),
                   stats.present_fps, tr(Str::StatusCapture),
                   capture_backend.empty() ? tr(Str::CaptureDxgi)

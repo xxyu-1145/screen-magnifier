@@ -208,6 +208,29 @@ constexpr RectPx ensure_rect_on_monitors(const RectPx& r, std::span<const RectPx
     return clamp_into(rect, normalize(*best));
 }
 
+struct OutputRectPx {
+    std::uint32_t id{0};
+    RectPx rect_px{};
+
+    friend constexpr bool operator==(const OutputRectPx&, const OutputRectPx&) = default;
+};
+
+// Returns the output IDs from `outputs` whose desktop rectangles intersect
+// `region_px`. Used by Freeze Frame to verify that every monitor covering the
+// magnified region is captured before locking the frozen snapshot.
+inline std::vector<std::uint32_t> required_outputs_for_region(
+    RectPx region_px, const std::vector<OutputRectPx>& outputs) {
+    std::vector<std::uint32_t> required;
+    const RectPx region = normalize(region_px);
+    if (is_empty(region)) return required;
+    for (const auto& out : outputs) {
+        if (!is_empty(intersect(region, normalize(out.rect_px)))) {
+            required.push_back(out.id);
+        }
+    }
+    return required;
+}
+
 // Builds a rectangle of `size` centred on `center`, using int64 arithmetic so
 // negative multi-monitor coordinates or extreme values cannot overflow Px.
 constexpr RectPx center_rect_on(SizePx size, PointPx center) noexcept {
@@ -292,6 +315,66 @@ constexpr SelectionConfig follow_cursor_selection(const SelectionConfig& base,
     SelectionConfig out = base;
     out.bounds_px = center_rect_on(size_of(normalize(base.bounds_px)), cursor_px);
     return out;
+}
+
+// Computes the output-window rectangle for Floating Lens mode so the window
+// tracks near `cursor_px` without covering the pointer. Prefers bottom-right of
+// the cursor, flips horizontally/vertically when close to the monitor work-area
+// edges, and clamps intact inside `work_rect_px` (supports negative multi-screen
+// coordinates without int32 overflow).
+constexpr RectPx compute_floating_lens_rect(PointPx cursor_px, SizePx window_size_px,
+                                            RectPx work_rect_px, Px offset_px) noexcept {
+    const RectPx work = normalize(work_rect_px);
+    const Px w = window_size_px.width > 0 ? window_size_px.width : 0;
+    const Px h = window_size_px.height > 0 ? window_size_px.height : 0;
+    if (w <= 0 || h <= 0 || is_empty(work)) {
+        return RectPx{cursor_px.x, cursor_px.y, cursor_px.x + w, cursor_px.y + h};
+    }
+    const std::int64_t off = offset_px > 0 ? static_cast<std::int64_t>(offset_px) : 0;
+    const std::int64_t cx = cursor_px.x;
+    const std::int64_t cy = cursor_px.y;
+    const std::int64_t w64 = w;
+    const std::int64_t h64 = h;
+
+    std::int64_t left = cx + off;
+    if (left + w64 > work.right) {
+        const std::int64_t alt_left = cx - off - w64;
+        // Flip to the left side when it fits cleanly or leaves less overflow
+        // than staying on the right.
+        const std::int64_t right_over = (left + w64) - work.right;
+        const std::int64_t left_over = alt_left < work.left ? (work.left - alt_left) : 0;
+        if (left_over <= right_over) left = alt_left;
+    }
+
+    std::int64_t top = cy + off;
+    if (top + h64 > work.bottom) {
+        const std::int64_t alt_top = cy - off - h64;
+        const std::int64_t bottom_over = (top + h64) - work.bottom;
+        const std::int64_t top_over = alt_top < work.top ? (work.top - alt_top) : 0;
+        if (top_over <= bottom_over) top = alt_top;
+    }
+
+    constexpr std::int64_t kLo = -2147483647LL - 1LL;
+    constexpr std::int64_t kHi = 2147483647LL;
+    const auto clamp_px = [](std::int64_t v) noexcept -> Px {
+        return static_cast<Px>(v < kLo ? kLo : (v > kHi ? kHi : v));
+    };
+    const Px l = clamp_px(left);
+    const Px t = clamp_px(top);
+    const RectPx candidate{l, t, clamp_px(static_cast<std::int64_t>(l) + w64),
+                           clamp_px(static_cast<std::int64_t>(t) + h64)};
+    return clamp_into(candidate, work);
+}
+
+// Docks the Floating Lens around a parked cursor for edge-dwell recovery.
+// Unlike compute_floating_lens_rect(), this must contain the pointer so a
+// click at the recovery point is delivered to the window (Win32 rects are
+// half-open). Clamping keeps the window in the active monitor work area.
+constexpr RectPx compute_floating_lens_docked_rect(PointPx cursor_px, SizePx window_size_px,
+                                                    RectPx work_rect_px) noexcept {
+    const RectPx centred = center_rect_on(window_size_px, cursor_px);
+    const RectPx work = normalize(work_rect_px);
+    return is_empty(work) ? centred : clamp_into(centred, work);
 }
 
 // Maps a system cursor at `cursor_screen_px` (with hotspot `hotspot_px` inside

@@ -163,10 +163,13 @@ void TrayIcon::show_context_menu() {
     // the next time the menu is opened.
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdToggle), tr(Str::TrayShowHide));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdPickRegion), tr(Str::TrayPickRegion));
-    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdTogglePassThrough),
-                tr(Str::TrayClickThrough));
+    AppendMenuW(menu, MF_STRING | (pass_through_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdTogglePassThrough), tr(Str::TrayClickThrough));
     AppendMenuW(menu, MF_STRING | (follow_cursor_checked_ ? MF_CHECKED : MF_UNCHECKED),
                 static_cast<UINT_PTR>(CmdToggleFollowCursor), tr(Str::TrayFollowCursor));
+    AppendMenuW(menu, MF_STRING | (frozen_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdToggleFreeze), tr(Str::TrayFreeze));
+    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdCopyMagnified), tr(Str::TrayCopyImage));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdCycleShape), tr(Str::TrayCycleShape));
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdSettings), tr(Str::TraySettings));
@@ -187,6 +190,32 @@ void TrayIcon::show_context_menu() {
     DestroyMenu(menu);
 
     g_menu_command = picked;
+}
+
+unsigned TrayIcon::show_overlay_menu(int screen_x, int screen_y) {
+    if (owner_ == nullptr) return 0;
+
+    HMENU menu = CreatePopupMenu();
+    if (menu == nullptr) return 0;
+
+    AppendMenuW(menu, MF_STRING | (pass_through_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdTogglePassThrough), tr(Str::TrayClickThrough));
+    AppendMenuW(menu, MF_STRING | (follow_cursor_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdToggleFollowCursor), tr(Str::TrayFollowCursor));
+    AppendMenuW(menu, MF_STRING | (frozen_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(CmdToggleFreeze), tr(Str::TrayFreeze));
+    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdCopyMagnified), tr(Str::TrayCopyImage));
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdSettings), tr(Str::TraySettings));
+    AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdToggle), tr(Str::TrayShowHide));
+
+    SetForegroundWindow(owner_);
+    const UINT picked = TrackPopupMenu(menu,
+                                       TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                       screen_x, screen_y, 0, owner_, nullptr);
+    PostMessageW(owner_, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+    return picked;
 }
 
 }  // namespace mag

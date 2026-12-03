@@ -48,6 +48,8 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(Height, "高", "Height")                                                            \
     X(Apply, "应用", "Apply")                                                            \
     X(KeepAspect, "保持比例", "Keep aspect")                                       \
+    X(CornerRadius, "圆角", "Corner")                                                    \
+    X(Opacity, "不透明度", "Opacity")                                                    \
     X(SaveSelection, "保存选区", "Save region")                                    \
     X(SelectionSaved, "已保存到选区 ", "saved to region ")                          \
     X(SelectionSavedMark, "已保存 ✓", "Saved ✓")                                     \
@@ -74,38 +76,52 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(HkRecallSlot3, "切换选区 3", "Region slot 3")                                      \
     X(HkRecallSlot4, "切换选区 4", "Region slot 4")                                      \
     X(HkToggleFollowCursor, "切换跟随鼠标", "Follow cursor")                             \
+    X(HkToggleFreeze, "冻结 / 恢复画面", "Freeze frame")                                 \
+    X(HkCopyMagnified, "复制放大画面", "Copy magnified")                                 \
     X(PressAKey, "请按新的组合键…", "Press a key…")                                      \
     X(Ok, "确定", "OK")                                                                  \
     X(Cancel, "取消", "Cancel")                                                          \
     X(Unbound, "未设置", "unbound")                                                      \
     X(HotkeyNeedsModifier, "需要配合 Ctrl / Alt / Shift / Win",                          \
       "needs Ctrl, Alt, Shift or Win")                                                   \
-    X(HotkeyHint, "点击右侧输入框，然后按下新的组合键；Esc 取消",                         \
-      "Click a field, then press the new chord; Esc cancels")                              \
+    X(HotkeyHint, "点击输入框按新组合键；Esc 取消，Backspace/Del 清空",                   \
+      "Click a field and press a chord; Esc cancels, Backspace/Del clears")              \
     /* --- interaction --- */                                                            \
     X(PassThroughNow, "立即鼠标穿透", "Pass-through now")                                \
-    X(StrictCompat, "严格兼容模式", "Strict compatibility mode")                         \
+    X(StrictCompat, "严格兼容模式", "Strict compat")                                     \
     X(FollowCursor, "跟随鼠标模式", "Follow cursor")                                     \
+    X(FloatingLens, "浮窗随动", "Floating lens")                                         \
     X(EdgeDwell, "边缘唤回", "Edge dwell")                                               \
-    X(EdgeDwellUnit, "毫秒后窗口恢复可操作", "ms until operable again")   \
+    X(EdgeDwellUnit, "毫秒", "ms")                                                       \
     /* --- startup --- */                                                                \
     X(LaunchAtStartup, "开机自启", "Launch at startup")                                  \
     X(StartMinimized, "启动时最小化到托盘", "Start minimized to tray")                   \
+    X(StartInPassThrough, "启动即鼠标穿透", "Start click-through")                       \
     X(StartupRegFailed, "无法更新开机自启设置", "could not update startup setting")      \
     /* --- rendering --- */                                                              \
-    X(Filter, "缩放算法", "Filter")                                                      \
+    X(Filter, "缩放", "Filter")                                                          \
     X(FilterAuto, "自动", "Auto")                                                        \
     X(FilterPoint, "邻近", "Point")                                                      \
     X(FilterBilinear, "双线性", "Bilinear")                                              \
     X(FilterBicubic, "双三次", "Bicubic")                                                \
+    X(TargetFps, "帧率", "FPS")                                                          \
+    X(FpsFollowScreen, "跟随", "Screen")                                                 \
+    X(ColorFilterLabel, "滤镜", "Colour")                                                \
+    X(ColorNormal, "正常", "Normal")                                                     \
+    X(ColorInvert, "反色", "Invert")                                                     \
+    X(ColorHighContrast, "高对比", "Contrast")                                           \
     X(ExcludeCapture, "捕获时排除自身", "Exclude from capture")                          \
     X(ShowBorder, "显示边框", "Show border")                                             \
-    X(ShowCursor, "显示鼠标指针", "Show cursor")                                         \
-    X(ScaleCursor, "指针随倍率放大", "Scale cursor")                                     \
+    X(ShowCursor, "显示指针", "Show cursor")                                             \
+    X(ScaleCursor, "放大指针", "Scale cursor")                                           \
+    X(ShowCrosshair, "中心准星", "Crosshair")                                            \
     /* --- actions --- */                                                                \
     X(PickRegion, "框选区域…", "Pick region...")                                          \
     X(StartMagnifier, "开启放大", "Start magnifier")                                     \
     X(StopMagnifier, "停止放大", "Stop magnifier")                                       \
+    X(FreezeFrame, "冻结画面", "Freeze")                                                 \
+    X(UnfreezeFrame, "恢复实时", "Unfreeze")                                             \
+    X(CopyImage, "复制画面", "Copy")                                                     \
     X(SaveSettings, "保存设置", "Save settings")                                         \
     X(RestoreDefaults, "恢复默认", "Restore defaults")                                   \
     X(RestoreConfirm, "所有设置已恢复为默认值", "all settings restored to their defaults")  \
@@ -113,6 +129,11 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     /* --- status --- */                                                                 \
     X(StatusSelection, "选区", "Selection")                                              \
     X(StatusFollowCursor, "跟随鼠标", "Follow")                                          \
+    X(StatusFrozen, "已冻结", "Frozen")                                                  \
+    X(CopiedToClipboard, "已复制放大画面 ", "Copied view ")                              \
+    X(CopyNeedActive, "请先开启放大镜再复制画面", "Start magnifier before copying")      \
+    X(CopyFailed, "复制放大画面失败", "Failed to copy magnified view")                   \
+    X(FreezeFailed, "冻结画面失败，捕获帧未就绪", "Failed to freeze frame: capture unavailable") \
     X(StatusOutput, "输出", "Output")                                                    \
     X(StatusCapture, "捕获", "Capture")                                                  \
     X(StatusRenderer, "渲染器", "Renderer")                                              \
@@ -153,6 +174,8 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(TrayPickRegion, "框选区域…", "Pick region...")                                     \
     X(TrayClickThrough, "切换鼠标穿透", "Toggle click-through")                          \
     X(TrayFollowCursor, "跟随鼠标模式", "Follow cursor")                                 \
+    X(TrayFreeze, "冻结画面", "Freeze frame")                                            \
+    X(TrayCopyImage, "复制放大画面", "Copy magnified image")                             \
     X(TrayCycleShape, "切换选区形状", "Cycle shape")                                     \
     X(TraySettings, "设置…", "Settings...")                                              \
     X(TrayReloadConfig, "重新载入配置", "Reload config")                                 \

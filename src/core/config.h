@@ -16,12 +16,23 @@ inline constexpr int kPresetCount = 4;
 // rows sit next to each other and a different count would read as an oversight.
 inline constexpr int kSelectionSlotCount = 4;
 
+// Sentinel value for AppConfig::target_fps meaning "match the active display's
+// refresh rate".
+inline constexpr int kTargetFpsAuto = 0;
+
 // How the source pixels are resampled (design doc §3.2).
 enum class ScaleFilter {
     Auto = 0,      // point for integer factors, bilinear otherwise
     Point,         // nearest neighbour; cheapest, crisp pixel edges
     Bilinear,      // balanced default while dragging
     Bicubic,       // smoothest text, most expensive
+};
+
+// Optional reading / accessibility colour transform applied in the pixel shader.
+enum class ColorFilter {
+    Normal = 0,
+    Invert,
+    GrayHighContrast,
 };
 
 struct AppConfig {
@@ -62,6 +73,10 @@ struct AppConfig {
     // Lens mode: keep the output window fixed while centring the sampled
     // source on the live cursor without mutating the stored fixed selection.
     bool follow_cursor{false};
+    // Optional Floating Lens sub-mode: when follow_cursor is active, move the
+    // output window near the live cursor (flipping away from screen edges) and
+    // restore the fixed window position on exit without mutating it.
+    bool follow_cursor_floating{false};
 
     // Edge-dwell recovery: park the cursor this close to the magnifier border
     // for this long and the window becomes operable again (requirement 7).
@@ -82,7 +97,15 @@ struct AppConfig {
 
     // --- rendering ---
     ScaleFilter scale_filter{ScaleFilter::Auto};
+    // 0 (kTargetFpsAuto) follows the active monitor's refresh rate; 15..360
+    // sets an explicit cap.
     int target_fps{60};
+    // Magnifier window opacity percentage (20..100). Applied in the pixel
+    // shader via DirectComposition premultiplied alpha.
+    int window_opacity_pct{100};
+    ColorFilter color_filter{ColorFilter::Normal};
+    // Optional thin dual-tone centre crosshair drawn in the pixel shader.
+    bool show_crosshair{false};
     // Ask DWM to exclude the magnifier from capture so it cannot mirror itself.
     bool exclude_self_from_capture{true};
     bool show_border{true};

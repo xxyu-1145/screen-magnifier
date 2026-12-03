@@ -24,10 +24,15 @@ public:
         std::function<void()> on_pick_region;
         std::function<void()> on_toggle_magnifier;
         std::function<void()> on_toggle_pass_through;
+        std::function<void()> on_toggle_freeze;
+        std::function<void()> on_copy_magnified;
         std::function<void(bool)> on_follow_cursor_changed;
+        std::function<void(bool)> on_follow_cursor_floating_changed;
         std::function<void(bool)> on_launch_at_startup_changed;
         std::function<void(bool)> on_start_minimized_changed;
+        std::function<void(bool)> on_start_in_pass_through_changed;
         std::function<void(SelectionShape)> on_shape_changed;
+        std::function<void(Px)> on_corner_radius_changed;
         std::function<void(int)> on_selection_slot;
         std::function<void()> on_save_selection;
         std::function<void(Q16)> on_factor_changed;
@@ -35,6 +40,7 @@ public:
         std::function<void(const std::array<Q16, kPresetCount>&)> on_presets_changed;
         std::function<void(SizePx)> on_output_size_changed;
         std::function<void(bool)> on_keep_aspect_changed;
+        std::function<void(int)> on_opacity_changed;
         std::function<void(PointPx)> on_output_position_changed;
         std::function<void(const std::array<HotkeyChord, kHotkeyCount>&)> on_hotkeys_changed;
         // True while the settings window is waiting for a chord to be typed.
@@ -45,6 +51,9 @@ public:
         std::function<void(bool)> on_strict_compat_changed;
         std::function<void(Px, int, bool)> on_edge_dwell_changed;
         std::function<void(ScaleFilter)> on_filter_changed;
+        std::function<void(int)> on_target_fps_changed;
+        std::function<void(ColorFilter)> on_color_filter_changed;
+        std::function<void(bool)> on_show_crosshair_changed;
         std::function<void()> on_save_config;
         std::function<void()> on_restore_defaults;
         std::function<void()> on_quit;
@@ -77,7 +86,7 @@ public:
     // Pushes current state into the widgets without firing callbacks.
     void sync(const AppConfig& cfg, InteractionState state, const RenderStats& stats,
               const RectPx& selection_px, const RectPx& output_px, const std::string& status,
-              const std::string& capture_backend, bool capture_fallback);
+              const std::string& capture_backend, bool capture_fallback, bool frozen = false);
 
     // Replaces the status line only; cheaper than a full sync.
     void set_status(const std::string& status);

@@ -23,6 +23,8 @@ public:
         CmdReloadConfig,
         CmdQuit,
         CmdToggleFollowCursor,
+        CmdToggleFreeze,
+        CmdCopyMagnified,
     };
 
     TrayIcon();
@@ -39,6 +41,12 @@ public:
     void set_tooltip(const std::wstring& text);
     void set_visible(bool visible);
     void set_follow_cursor_checked(bool checked) noexcept { follow_cursor_checked_ = checked; }
+    void set_frozen_checked(bool checked) noexcept { frozen_checked_ = checked; }
+    void set_pass_through_checked(bool checked) noexcept { pass_through_checked_ = checked; }
+
+    // Shows the lightweight context menu for the interactive magnifier window,
+    // reusing the same command ids as the tray menu. Returns 0 when cancelled.
+    unsigned show_overlay_menu(int screen_x, int screen_y);
 
     // Shows a balloon notification, e.g. when capture becomes unavailable.
     void notify(const std::wstring& title, const std::wstring& text) const;
@@ -59,6 +67,8 @@ private:
     bool created_{false};
     bool visible_{false};
     bool follow_cursor_checked_{false};
+    bool frozen_checked_{false};
+    bool pass_through_checked_{false};
     std::wstring tooltip_;
 };
 

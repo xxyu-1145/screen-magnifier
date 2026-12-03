@@ -38,6 +38,8 @@ constexpr HotkeyName kHotkeyNames[] = {
     {HotkeyAction::RecallSlot3, "RecallSlot3"},
     {HotkeyAction::RecallSlot4, "RecallSlot4"},
     {HotkeyAction::ToggleFollowCursor, "ToggleFollowCursor"},
+    {HotkeyAction::ToggleFreeze, "ToggleFreeze"},
+    {HotkeyAction::CopyMagnified, "CopyMagnified"},
 };
 
 }  // namespace

@@ -34,6 +34,7 @@ public:
         std::function<void()> on_close_requested;
         std::function<void()> on_interaction;            // any mouse-down
         std::function<void(PointPx)> on_position_changed;
+        std::function<void(PointPx)> on_context_menu;    // right-click in interactive state
     };
 
     OverlayWindow();

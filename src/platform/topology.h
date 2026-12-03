@@ -19,6 +19,7 @@ struct MonitorInfoPx {
     RectPx monitor_rect_px{};
     RectPx work_rect_px{};
     std::uint32_t dpi{96};
+    std::uint32_t refresh_hz{60};
     bool primary{false};
     std::wstring device_name;
 };

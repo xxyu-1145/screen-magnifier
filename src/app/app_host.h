@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -62,6 +63,8 @@ public:
     std::vector<ICaptureBackend*> raw() const;
     bool running() const noexcept { return started_; }
     bool using_fallback() const noexcept { return fallback_; }
+    bool has_failures() const noexcept { return failed_outputs_ > 0; }
+    std::size_t failed_output_count() const noexcept { return failed_outputs_; }
     const std::string& note() const noexcept { return note_; }
     const std::string& last_error() const noexcept { return last_error_; }
     std::string backend_summary() const;
@@ -75,6 +78,7 @@ private:
     std::vector<MonitorInfoPx> backend_monitors_;
     bool started_{false};
     bool fallback_{false};
+    std::size_t failed_outputs_{0};
     std::string note_;
     std::string last_error_;
     std::string summary_;
@@ -118,9 +122,24 @@ private:
     void toggle_magnifier();
     void set_pass_through(bool enable);
     void set_follow_cursor(bool enable, bool persist = true);
+    void set_follow_cursor_floating(bool enable);
     void set_launch_at_startup_pref(bool enable);
     void set_start_minimized_pref(bool enable);
+    void set_start_in_pass_through_pref(bool enable);
+    void set_frozen(bool enable);
+    void toggle_freeze();
+    void copy_magnified_to_clipboard();
+    void set_corner_radius(Px radius);
+    void set_target_fps(int fps);
+    void set_opacity_pct(int pct);
+    void set_color_filter(ColorFilter filter);
+    void set_show_crosshair(bool enable);
+    int effective_target_fps() const noexcept;
+    void sync_target_fps();
+    bool floating_lens_active() const noexcept;
+    RectPx floating_rect_for_cursor(PointPx cursor, bool attach_to_cursor) const;
     void sync_cursor_tracking();
+    void sync_edge_zone();
     SelectionConfig active_selection_for_render() const;
     void set_shape(SelectionShape shape);
     void cycle_shape();
@@ -214,6 +233,24 @@ private:
     HWND pump_hwnd_{nullptr};
     PointPx follow_cursor_px_{};
     bool have_follow_cursor_{false};
+    // Current docked rect while Floating Lens is temporarily paused (EdgeArmed
+    // or Freeze), so it does not jump back to the fixed output position.
+    // Cleared when Floating Lens / Follow Cursor / Magnifier is turned off.
+    std::optional<RectPx> floating_docked_rect_;
+    std::optional<RectPx> last_edge_zone_;
+    Px last_edge_band_{0};
+    bool last_edge_enabled_{false};
+    bool have_edge_zone_synced_{false};
+    bool frozen_{false};
+    struct PendingCopyResult {
+        bool ready{false};
+        bool ok{false};
+        int width{0};
+        int height{0};
+    };
+    std::mutex copy_result_mutex_;
+    PendingCopyResult pending_copy_result_{};
+    std::atomic<bool> pending_freeze_failed_{false};
     std::atomic<bool> shutting_down_{false};
     std::string status_text_;
     // A transient message (capture lost, hotkey conflicts) that survives

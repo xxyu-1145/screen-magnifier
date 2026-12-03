@@ -89,6 +89,12 @@ BOOL CALLBACK collect_monitor(HMONITOR handle, HDC, LPRECT, LPARAM param) {
     if (SUCCEEDED(GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) && dpi_x != 0) {
         mon.dpi = dpi_x;
     }
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &dm) != FALSE &&
+        dm.dmDisplayFrequency >= 15 && dm.dmDisplayFrequency <= 500) {
+        mon.refresh_hz = dm.dmDisplayFrequency;
+    }
     ctx->monitors->push_back(std::move(mon));
     return TRUE;
 }
@@ -124,8 +130,8 @@ bool same_topology(const TopologySnapshot& a, const TopologySnapshot& b) noexcep
         const MonitorInfoPx& x = a.monitors[i];
         const MonitorInfoPx& y = b.monitors[i];
         if (x.id != y.id || x.monitor_rect_px != y.monitor_rect_px ||
-            x.work_rect_px != y.work_rect_px || x.dpi != y.dpi || x.primary != y.primary ||
-            x.device_name != y.device_name) {
+            x.work_rect_px != y.work_rect_px || x.dpi != y.dpi || x.refresh_hz != y.refresh_hz ||
+            x.primary != y.primary || x.device_name != y.device_name) {
             return false;
         }
     }

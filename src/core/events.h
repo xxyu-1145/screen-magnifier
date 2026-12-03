@@ -44,6 +44,10 @@ enum class HotkeyAction : std::uint32_t {
     RecallSlot3,           // 19: switch to saved selection slot 3
     RecallSlot4,           // 20: switch to saved selection slot 4
     ToggleFollowCursor,    // 21: toggle Follow Cursor (Lens) mode
+    // Appended after ToggleFollowCursor (= 21) to preserve stable 0..21
+    // indices for all existing harnesses and WM_HOTKEY identifiers.
+    ToggleFreeze,          // 22: freeze / unfreeze the magnified frame
+    CopyMagnified,         // 23: copy the magnified view to clipboard (CF_DIB)
     Count,
 };
 
