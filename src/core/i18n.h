@@ -32,8 +32,32 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(SectionHotkeysView, "快捷键 · 显示与倍率", "Hotkeys · display and zoom")            \
     X(SectionHotkeysWindow, "快捷键 · 窗口与选区", "Hotkeys · window and regions")         \
     X(SectionInteraction, "交互", "Interaction")                                         \
-    X(SectionRendering, "渲染", "Rendering")                                             \
-    X(SectionStartup, "启动", "Startup")                                                 \
+    X(SectionRendering, "渲染与外观", "Rendering and appearance")                         \
+    X(SectionStartup, "启动与兼容", "Startup and compatibility")                          \
+    X(PresetValues, "预设倍率 · 1 / 2 / 3 / 4", "Preset values · 1 / 2 / 3 / 4")            \
+    X(AdvancedDrawer, "高级设置（渲染、滤镜与启动）", "Advanced (rendering, filters, startup)") \
+    X(HotkeysDrawer, "快捷键设置（24 项）", "Hotkeys (24 actions)")                        \
+    X(HotkeysShortHint, "点击录键 · Backspace 清空", "Click to record · Backspace clears")  \
+    X(UiThemeLabel, "主题", "Theme")                                                      \
+    X(UiThemeSwiss, "极简", "Minimal")                                                    \
+    X(UiThemeLight, "浅蓝", "Light")                                                      \
+    X(UiThemeDark, "深色", "Dark")                                                        \
+    X(UiThemeSystem, "跟随", "Auto")                                                      \
+    X(TipFollowCursor, "采样中心跟随鼠标；关闭后恢复原固定选区，不改动已保存选区。",           \
+      "The sampled centre follows the cursor. Turning this off restores your fixed region without changing saved regions.") \
+    X(TipFloatingLens, "放大窗口靠近鼠标并自动避让屏幕边缘；倍率按当前窗口同比例缩放。穿透时停靠屏幕边缘可唤回操作。", \
+      "The lens follows near the cursor and avoids screen edges. Zoom scales its current size proportionally. During click-through, dwell at a screen edge to recover control.") \
+    X(TipWheelZoom, "仅在可操作态缩放；穿透态的滚轮直接交给底层应用。可选择直接滚动、Ctrl+滚轮或关闭。", \
+      "Zoom applies only while interactive. Click-through forwards the wheel to the app beneath. Choose Direct, Ctrl+wheel, or Off.") \
+    X(TipEdgeDwell, "穿透时将鼠标停靠放大窗口边缘（浮窗随动时为屏幕边缘），达到设定毫秒数后亮框，点击即可恢复操作。", \
+      "During click-through, dwell at the lens edge (screen edge for a floating lens) for the configured milliseconds. Click the highlighted frame to recover control.") \
+    X(TipPresetFormat, "修改预设 %d 的倍率，同时更新对应按钮与当前快捷键 %ls 的跳转值。", \
+      "Edit preset %d to update its button and the zoom value used by its current shortcut %ls.") \
+    X(TipSlotFormat, "槽位 %d：%d×%d @(%d, %d) · %ls", "Slot %d: %d×%d @(%d, %d) · %ls") \
+    X(StatusRecoverKey, " · 按 %ls 解穿透", " · Press %ls to leave click-through")          \
+    X(StatusRecoverEdge, " · 停靠边缘可唤回", " · Dwell at an edge to recover")             \
+    X(StatusRecoverUnbound, " · 解穿透热键未设置", " · Recovery shortcut is unbound")       \
+    X(StatusFrozenHint, " · Shift+拖动浏览周边", " · Shift+drag to browse nearby")           \
     X(SectionActions, "操作", "Actions")                                                 \
     X(SectionStatus, "状态", "Status")                                                   \
     /* --- shapes --- */                                                                 \

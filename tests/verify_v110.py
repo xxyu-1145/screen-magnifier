@@ -77,6 +77,16 @@ ID_LAUNCH_AT_STARTUP = 1230
 ID_START_MINIMIZED = 1231
 
 
+from _settings_ui import reveal_control, set_drawers
+_native_send = u.SendMessageW
+
+
+def settings_send(hwnd, message, wparam, lparam):
+    if message in (0x00F5, 0x0201):  # BM_CLICK / WM_LBUTTONDOWN
+        reveal_control(hwnd)
+    return _native_send(hwnd, message, wparam, lparam)
+
+
 def kill_stray() -> None:
     subprocess.run(
         ["taskkill", "/F", "/IM", "magnifier.exe"],
@@ -163,11 +173,15 @@ def child_texts(pid: int) -> list[str]:
     return out
 
 
-def status_line(pid: int) -> str:
-    for t in child_texts(pid):
-        if " fps" in t:
-            return t
-    return ""
+def status_line(pid):
+    # The settings status is multiline now. Read its stable ID instead of
+    # guessing by a word shared with drawer summaries.
+    hwnd = find_child(pid, 1400)
+    if not hwnd:
+        return ""
+    text = ctypes.create_unicode_buffer(8192)
+    settings_send(hwnd, 0xD, 8192, ctypes.byref(text))
+    return text.value
 
 
 def thread_ids(pid: int) -> list[int]:
@@ -226,48 +240,9 @@ def parse_output(st: str) -> tuple[int, int] | None:
 
 
 def check_layout_no_clip_or_overlap(pid: int) -> list[str]:
-    issues = []
+    from _settings_ui import layout_issues
     wins = windows(pid, "MagControlWindow")
-    if not wins:
-        return ["MagControlWindow missing"]
-    parent = wins[0][0]
-    crect = wt.RECT()
-    u.GetClientRect(parent, ctypes.byref(crect))
-    children: list[tuple[int, str, tuple[int, int, int, int]]] = []
-
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, _):
-        if not u.IsWindowVisible(h):
-            return True
-        r = wt.RECT()
-        u.GetWindowRect(h, ctypes.byref(r))
-        tl = wt.POINT(r.left, r.top)
-        br = wt.POINT(r.right, r.bottom)
-        u.ScreenToClient(parent, ctypes.byref(tl))
-        u.ScreenToClient(parent, ctypes.byref(br))
-        cid = u.GetDlgCtrlID(h)
-        txt = ctypes.create_unicode_buffer(128)
-        u.GetWindowTextW(h, txt, 128)
-        rect = (tl.x, tl.y, br.x, br.y)
-        if tl.x < 0 or tl.y < 0 or br.x > crect.right or br.y > crect.bottom:
-            issues.append(f"clipped id={cid} {txt.value!r} rect={rect} client=({crect.right},{crect.bottom})")
-        if br.x <= tl.x or br.y <= tl.y:
-            issues.append(f"empty id={cid} {txt.value!r} rect={rect}")
-        children.append((cid, txt.value, rect))
-        return True
-
-    u.EnumChildWindows(parent, cb, 0)
-
-    # Pairwise overlap check across all child controls.
-    for i in range(len(children)):
-        id_a, txt_a, ra = children[i]
-        for j in range(i + 1, len(children)):
-            id_b, txt_b, rb = children[j]
-            ox = min(ra[2], rb[2]) - max(ra[0], rb[0])
-            oy = min(ra[3], rb[3]) - max(ra[1], rb[1])
-            if ox > 0 and oy > 0:
-                issues.append(f"overlap id={id_a}({txt_a!r}) vs id={id_b}({txt_b!r}) {ox}x{oy}")
-    return issues
+    return layout_issues(wins[0][0]) if wins else ["settings window missing"]
 
 
 def cpu_percent(pid: int, seconds: float = 1.5) -> float:
@@ -403,7 +378,7 @@ def main() -> int:
             en_btn = find_child(p.pid, ID_LANG_EN)
             zh_btn = find_child(p.pid, ID_LANG_ZH)
             if en_btn:
-                u.SendMessageW(en_btn, BM_CLICK, 0, 0)
+                settings_send(en_btn, BM_CLICK, 0, 0)
                 time.sleep(1.0)
             en_leftover = [
                 t for t in child_texts(p.pid)
@@ -414,7 +389,7 @@ def main() -> int:
             check("English 8-card layout has no clipping or overlap", not en_issues,
                   "; ".join(en_issues[:3]))
             if zh_btn:
-                u.SendMessageW(zh_btn, BM_CLICK, 0, 0)
+                settings_send(zh_btn, BM_CLICK, 0, 0)
                 time.sleep(0.8)
 
             # PickRegion hotkey opens MagSelectionOverlayWindow, Esc closes it
@@ -432,7 +407,7 @@ def main() -> int:
             sel_reset = parse_selection(status_line(p.pid))
             save_btn = find_child(p.pid, ID_SAVE_SELECTION)
             if save_btn:
-                u.SendMessageW(save_btn, BM_CLICK, 0, 0)  # saves reset selection into slot 1
+                settings_send(save_btn, BM_CLICK, 0, 0)  # saves reset selection into slot 1
                 time.sleep(1.0)
             # Slot 2 still holds the initial shipped centred region
             press(p.pid, ACT_RECALL_SLOT2, settle=1.0)
@@ -528,10 +503,10 @@ def main() -> int:
             # Also verify checkbox click toggles follow_cursor
             follow_chk = find_child(p.pid, ID_FOLLOW_CURSOR)
             if follow_chk:
-                u.SendMessageW(follow_chk, BM_CLICK, 0, 0)
+                settings_send(follow_chk, BM_CLICK, 0, 0)
                 time.sleep(0.8)
                 chk_on = json.loads(CONFIG.read_text(encoding="utf-8")).get("follow_cursor") is True
-                u.SendMessageW(follow_chk, BM_CLICK, 0, 0)
+                settings_send(follow_chk, BM_CLICK, 0, 0)
                 time.sleep(0.8)
                 chk_off = json.loads(CONFIG.read_text(encoding="utf-8")).get("follow_cursor") is False
                 check("settings Follow Cursor checkbox toggles state & persists", chk_on and chk_off)
@@ -546,16 +521,16 @@ def main() -> int:
                 cfg0 = json.loads(CONFIG.read_text(encoding="utf-8"))
                 def_ok = cfg0.get("show_cursor") is True and cfg0.get("scale_cursor") is True
                 en_before = bool(u.IsWindowEnabled(scale_cur_chk))
-                u.SendMessageW(scale_cur_chk, BM_CLICK, 0, 0)
+                settings_send(scale_cur_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 scale_off = json.loads(CONFIG.read_text(encoding="utf-8")).get("scale_cursor") is False
-                u.SendMessageW(show_cur_chk, BM_CLICK, 0, 0)
+                settings_send(show_cur_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 show_off = json.loads(CONFIG.read_text(encoding="utf-8")).get("show_cursor") is False
                 en_when_off = bool(u.IsWindowEnabled(scale_cur_chk))
-                u.SendMessageW(show_cur_chk, BM_CLICK, 0, 0)
+                settings_send(show_cur_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
-                u.SendMessageW(scale_cur_chk, BM_CLICK, 0, 0)
+                settings_send(scale_cur_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 cfg_back = json.loads(CONFIG.read_text(encoding="utf-8"))
                 back_ok = cfg_back.get("show_cursor") is True and cfg_back.get("scale_cursor") is True
@@ -578,7 +553,7 @@ def main() -> int:
             startup_chk = find_child(p.pid, ID_LAUNCH_AT_STARTUP)
             min_chk = find_child(p.pid, ID_START_MINIMIZED)
             if startup_chk and min_chk:
-                u.SendMessageW(startup_chk, BM_CLICK, 0, 0)
+                settings_send(startup_chk, BM_CLICK, 0, 0)
                 time.sleep(0.8)
                 reg_on = read_run_value()
                 cfg_on = json.loads(CONFIG.read_text(encoding="utf-8")).get("launch_at_startup")
@@ -592,7 +567,7 @@ def main() -> int:
                       quoted_ok and cfg_on is True,
                       f"reg={reg_on!r} cfg={cfg_on!r} status={status_line(p.pid)[-90:]!r}")
 
-                u.SendMessageW(startup_chk, BM_CLICK, 0, 0)
+                settings_send(startup_chk, BM_CLICK, 0, 0)
                 time.sleep(0.8)
                 reg_off = read_run_value()
                 cfg_off = json.loads(CONFIG.read_text(encoding="utf-8")).get("launch_at_startup")
@@ -600,7 +575,7 @@ def main() -> int:
                       reg_off is None and cfg_off is False, f"reg={reg_off!r}")
 
                 # Enable start_minimized_to_tray via checkbox and verify persistence
-                u.SendMessageW(min_chk, BM_CLICK, 0, 0)
+                settings_send(min_chk, BM_CLICK, 0, 0)
                 time.sleep(0.8)
                 min_saved = json.loads(CONFIG.read_text(encoding="utf-8")).get(
                     "start_minimized_to_tray"

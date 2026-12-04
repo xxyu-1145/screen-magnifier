@@ -103,10 +103,9 @@ def find(pid, cls):
 
 
 def status_text(pid):
-    """The live status line, identified by its frame-rate readout.
+    """The complete multiline status, identified by stable control ID 1400.
 
-    Located by the fps marker rather than an English prefix: the shipped
-    interface is Chinese, so "state=" never appears.
+    Preserve the full text after the contextual first line.
     """
     out = []
 
@@ -114,8 +113,8 @@ def status_text(pid):
     def cb(h, _):
         b = ctypes.create_unicode_buffer(2048)
         u.GetWindowTextW(h, b, 2048)
-        if " fps" in b.value:
-            out.append(b.value.split("\n")[0])
+        if u.GetDlgCtrlID(h) == 1400:
+            out.append(b.value)  # status is multiline; keep counters and notices
         return True
 
     for h in find(pid, "MagControlWindow"):

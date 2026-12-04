@@ -14,7 +14,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "1.3.0-2A"
+VERSION = "1.3.0"
 APP_NAME = "ScreenMagnifier"
 README_NAME = "README.txt"
 
@@ -22,7 +22,8 @@ README = """\
 屏幕放大镜 ScreenMagnifier {version}
 ================================================================
 
-这是阶段 2A 核心交互与渲染预览包；阶段 2B 的折叠设置窗与主题尚未实施。
+设置窗默认显示两列常用设置；点击「高级设置」或「快捷键设置」展开更多选项。
+在「高级设置 → 渲染与外观 → 主题」可切换极简暖白、Fluent 浅色、深色或跟随系统。
 
 在屏幕上框选一块区域，用 1 到 10 倍实时放大，显示在一个置顶窗口里。
 放大窗口可以设为"鼠标穿透"，此时它完全不接收鼠标，底下的游戏和程序照常操作。

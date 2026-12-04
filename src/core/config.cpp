@@ -900,6 +900,8 @@ constexpr RectPx sanitize_rect_edges(const RectPx& r, const RectPx& desktop) noe
 }
 
 bool validate(AppConfig& cfg, const RectPx& virtual_desktop_px) noexcept {
+    if (static_cast<unsigned>(cfg.ui_theme) > static_cast<unsigned>(UiTheme::System))
+        cfg.ui_theme = UiTheme::SwissLight;
     if (cfg.overlay_wheel_zoom != WheelZoomMode::Direct &&
         cfg.overlay_wheel_zoom != WheelZoomMode::CtrlOnly &&
         cfg.overlay_wheel_zoom != WheelZoomMode::Disabled) cfg.overlay_wheel_zoom = WheelZoomMode::Direct;
@@ -1045,6 +1047,9 @@ std::string to_json(const AppConfig& cfg) {
     put_bool(out, "show_cursor", cfg.show_cursor);
     put_bool(out, "scale_cursor", cfg.scale_cursor);
     put_text(out, "language", language_code(cfg.language));
+    constexpr const char* themes[] = {"swiss", "fluent_light", "fluent_dark", "system"};
+    const auto theme = static_cast<unsigned>(cfg.ui_theme);
+    put_text(out, "ui_theme", themes[theme < 4 ? theme : 0]);
 
     // Last member: it owns the closing brace, so it carries no trailing comma.
     out += "  \"hotkeys\": {";
@@ -1082,6 +1087,12 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
         JsonReader reader(text);
         if (!reader.read_root(root)) return false;
         if (root.kind != JsonValue::Kind::Object) return false;
+
+        if (const auto* value = root.find("ui_theme"); value && value->kind == JsonValue::Kind::String) {
+            constexpr const char* names[] = {"swiss", "fluent_light", "fluent_dark", "system"};
+            for (int i = 0; i < 4; ++i)
+                if (value->text == names[i]) cfg.ui_theme = static_cast<UiTheme>(i);
+        }
 
         read_rect_field(root.find("selection_bounds_px"), cfg.selection_bounds_px);
         if (const JsonValue* value = root.find("selection_shape"); value != nullptr) {

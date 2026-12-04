@@ -117,7 +117,7 @@ def main():
         check("Off freeze hotkey explains how to proceed", "冻结" in h.status_line(p.pid))
 
         text = c.create_unicode_buffer(128)
-        u.SendMessageW(h.find_child(p.pid, 1103), h.WM_GETTEXT, 128, c.byref(text))
+        h.settings_send(h.find_child(p.pid, 1103), h.WM_GETTEXT, 128, c.byref(text))
         check("friendly default zoom shortcut", text.value == "Ctrl+Alt+=", text.value)
 
         # Raw tray notifications exercise the app's real dispatch/visibility.
@@ -156,7 +156,7 @@ def main():
         taskbar = u.RegisterWindowMessageW("TaskbarCreated")
         u.PostMessageW(pump, taskbar, 0, 0)
         check("TaskbarCreated reinstalls missing icon", wait_for(lambda: shell.Shell_NotifyIconGetRect(c.byref(ident), c.byref(rect)) == 0))
-        u.SendMessageW(pump, taskbar, 0, 0)
+        h.settings_send(pump, taskbar, 0, 0)
         check("duplicate TaskbarCreated keeps icon usable", shell.Shell_NotifyIconGetRect(c.byref(ident), c.byref(rect)) == 0)
 
         u.PostMessageW(pump, 0x8000 + 42, 1, 0x0203)
@@ -190,14 +190,14 @@ def main():
             r = w.RECT()
             u.GetWindowRect(ov, c.byref(r))
             start_x, start_y = r.left + x, r.top + y
-            u.SendMessageW(ov, 0x0201, 1, (y & 65535) << 16 | (x & 65535))
+            h.settings_send(ov, 0x0201, 1, (y & 65535) << 16 | (x & 65535))
             for i in range(1, 5):
                 now = w.RECT()
                 u.GetWindowRect(ov, c.byref(now))
                 cx, cy = start_x + dx * i // 4 - now.left, start_y + dy * i // 4 - now.top
-                u.SendMessageW(ov, 0x0200, 1 | (8 if ctrl else 0), (cy & 65535) << 16 | (cx & 65535))
+                h.settings_send(ov, 0x0200, 1 | (8 if ctrl else 0), (cy & 65535) << 16 | (cx & 65535))
                 time.sleep(0.06)
-            u.SendMessageW(ov, 0x0202, 0, 0)
+            h.settings_send(ov, 0x0202, 0, 0)
             time.sleep(0.25)
             u.GetWindowRect(ov, c.byref(r))
             return r.left, r.top, r.right, r.bottom
@@ -211,7 +211,7 @@ def main():
         drag(unlocked[2] - unlocked[0] - 1, 150, -80, 0, ctrl=True)
         u.ShowWindow(cw, 1)
         time.sleep(0.2)
-        u.SendMessageW(h.find_child(p.pid, 1034), h.BM_CLICK, 0, 0)
+        h.settings_send(h.find_child(p.pid, 1034), h.BM_CLICK, 0, 0)
         time.sleep(0.2)
         u.ShowWindow(cw, 0)
         unlocked = drag(399, 150, 80, 0)
@@ -222,7 +222,7 @@ def main():
         drag(locked[2] - locked[0] - 1, locked[3] - locked[1] - 1, -80, -60, ctrl=True)
         u.ShowWindow(cw, 1)
         time.sleep(0.2)
-        u.SendMessageW(h.find_child(p.pid, 1034), h.BM_CLICK, 0, 0)
+        h.settings_send(h.find_child(p.pid, 1034), h.BM_CLICK, 0, 0)
         time.sleep(0.2)
         u.ShowWindow(cw, 0)
 
@@ -246,7 +246,7 @@ def main():
             out = h.ROOT / "build" / "v121"
             out.mkdir(exist_ok=True)
             for shape, ctrl_id in [("rectangle", 1000), ("circle", 1001), ("ellipse", 1002), ("rounded", 1003)]:
-                u.SendMessageW(h.find_child(p.pid, ctrl_id), h.BM_CLICK, 0, 0)
+                h.settings_send(h.find_child(p.pid, ctrl_id), h.BM_CLICK, 0, 0)
                 time.sleep(0.3)
                 image = shot()
                 # At the top centre every shape has the same tangent/border.
@@ -255,18 +255,18 @@ def main():
                 check(f"{shape}: clear blue inner border", close(blue, (46, 158, 255)), str(blue))
                 border_px = (2 * u.GetDpiForWindow(ov) + 48) // 96
                 check(f"{shape}: border leaves interior unchanged", close(image.getpixel((x, border_px + 2)), (64, 128, 96)))
-                u.SendMessageW(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
+                h.settings_send(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
                 plain = shot().getpixel((x, y))
                 check(f"{shape}: border toggle restores source", close(plain, (64, 128, 96)), str(plain))
-                u.SendMessageW(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
+                h.settings_send(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
                 h.press(p.pid, h.ACT_TOGGLE_FREEZE, settle=0.6)
                 image = shot()
                 amber = image.getpixel((x, y))
                 check(f"{shape}: frozen border is amber", close(amber, (245, 158, 36)), str(amber))
                 image.save(out / f"{shape}-frozen.png")
-                u.SendMessageW(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
+                h.settings_send(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
                 check(f"{shape}: frozen border can be hidden", close(shot().getpixel((x, y)), (64, 128, 96)))
-                u.SendMessageW(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
+                h.settings_send(h.find_child(p.pid, h.ID_SHOW_BORDER), h.BM_CLICK, 0, 0)
                 h.press(p.pid, h.ACT_TOGGLE_FREEZE, settle=0.4)
         else:
             skip("four shapes: border on/off and freeze pixels", f"source centre unavailable: {centre}")
@@ -275,7 +275,7 @@ def main():
         # position as the saved fixed-window position.
         if have_cursor and u.SetCursorPos(work.left + 900, work.top + 500):
             h.press(p.pid, h.ACT_TOGGLE_FOLLOW, settle=0.4)
-            u.SendMessageW(h.find_child(p.pid, h.ID_FLOATING_LENS), h.BM_CLICK, 0, 0)
+            h.settings_send(h.find_child(p.pid, h.ID_FLOATING_LENS), h.BM_CLICK, 0, 0)
             time.sleep(0.5)
             h.press(p.pid, h.ACT_TOGGLE_FREEZE, settle=0.6)
             dock = h.windows(p.pid, "MagOverlayWindow")[0][2]
@@ -284,7 +284,7 @@ def main():
                   resized[:2] == dock[:2] and resized[2] - resized[0] == dock[2] - dock[0] + 80,
                   f"{dock} -> {resized}")
             h.press(p.pid, h.ACT_TOGGLE_FREEZE, settle=0.4)
-            u.SendMessageW(h.find_child(p.pid, h.ID_FLOATING_LENS), h.BM_CLICK, 0, 0)
+            h.settings_send(h.find_child(p.pid, h.ID_FLOATING_LENS), h.BM_CLICK, 0, 0)
             h.press(p.pid, h.ACT_TOGGLE_FOLLOW, settle=0.4)
             fixed = h.windows(p.pid, "MagOverlayWindow")[0][2]
             check("leaving Floating Lens preserves fixed-window position", fixed[:2] == (ox, oy), str(fixed))
@@ -295,10 +295,11 @@ def main():
         u.ShowWindow(cw, 1)
         check("turning Off immediately disables active buttons", wait_for(lambda: not u.IsWindowEnabled(freeze) and not u.IsWindowEnabled(copy)))
         for lang_id, lang in [(h.ID_LANG_EN, "EN"), (h.ID_LANG_ZH, "ZH")]:
-            u.SendMessageW(h.find_child(p.pid, lang_id), h.BM_CLICK, 0, 0)
+            h.settings_send(h.find_child(p.pid, lang_id), h.BM_CLICK, 0, 0)
             time.sleep(0.2)
             check(f"{lang}: Off buttons remain disabled", not u.IsWindowEnabled(freeze) and not u.IsWindowEnabled(copy))
-            check(f"{lang}: no layout clipping/overlap", not h.check_layout_no_clip_or_overlap(p.pid))
+            issues = h.check_layout_no_clip_or_overlap(p.pid)
+            check(f"{lang}: no layout clipping/overlap", not issues, "; ".join(issues[:8]))
 
         field = h.find_child(p.pid, h.ID_HOTKEY_FIRST + h.ACT_COPY_MAGNIFIED)
         if u.GetAsyncKeyState(0x11) & 0x8000:
@@ -306,15 +307,15 @@ def main():
         else:
             u.SetForegroundWindow(cw)
             for vk, label in [(0xBB, "="), (0xBD, "-"), (0xBC, ","), (0xBF, "/"), (0xDB, "["), (0xDC, "\\"), (0x6B, "Num+")]:
-                u.SendMessageW(field, h.WM_LBUTTONDOWN, 1, 0)
+                h.settings_send(field, h.WM_LBUTTONDOWN, 1, 0)
                 try:
                     u.keybd_event(0x11, 0, 0, 0)
                     time.sleep(0.15)
-                    u.SendMessageW(field, h.WM_KEYDOWN, vk, 0)
+                    h.settings_send(field, h.WM_KEYDOWN, vk, 0)
                     time.sleep(0.15)
                 finally:
                     u.keybd_event(0x11, 0, 2, 0)
-                u.SendMessageW(field, h.WM_GETTEXT, 128, c.byref(text))
+                h.settings_send(field, h.WM_GETTEXT, 128, c.byref(text))
                 check(f"recording Ctrl+{label} shows friendly text", text.value == f"Ctrl+{label}", text.value)
     finally:
         if swatch is not None:

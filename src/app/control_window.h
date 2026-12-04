@@ -65,6 +65,7 @@ public:
         std::function<void(bool)> on_scale_cursor_changed;
         // Raised when the user switches language from the header toggle.
         std::function<void(Language)> on_language_changed;
+        std::function<void(UiTheme)> on_ui_theme_changed;
     };
 
     ControlWindow();
@@ -140,6 +141,11 @@ private:
     void write_preset_text(int index);
     void refresh_preset_labels();
     void refresh_filter_labels();
+    void refresh_drawer_labels();
+    void apply_theme();
+    void refresh_tooltips();
+    std::wstring tooltip_text(HWND control) const;
+    void toggle_drawer(bool hotkeys);
     void on_command(int control_id, int notify_code);
     // Stores the chord a capture ended on, with whatever modifiers are held,
     // and hands it to the rebind callback. Shared by the keyboard path and the

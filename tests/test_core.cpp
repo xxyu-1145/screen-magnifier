@@ -1671,6 +1671,34 @@ void test_overlay_interactions() {
     CHECK((pan_source_rect({-100, 100, 100, 300}, {}, kQ16One, joined) == RectPx{-100, 100, 100, 300}));
 }
 
+void test_ui_theme_config() {
+    // A missing/unknown theme must keep old portable profiles usable. Each
+    // literal JSON value also protects the on-disk contract from enum drift.
+    using namespace mag;
+    const char* names[] = {"swiss", "fluent_light", "fluent_dark", "system"};
+    for (int i = 0; i < 4; ++i) {
+        auto cfg = AppConfig::defaults();
+        CHECK(from_json(std::string("{\"ui_theme\":\"") + names[i] + "\"}", cfg));
+        CHECK(static_cast<int>(cfg.ui_theme) == i);
+        auto decoded = AppConfig::defaults();
+        CHECK(from_json(to_json(cfg), decoded));
+        CHECK(static_cast<int>(decoded.ui_theme) == i);
+        CHECK(to_json(cfg).find(std::string("\"ui_theme\": \"") + names[i] + "\"") != std::string::npos);
+    }
+    for (const char* text : {"{}", "{\"ui_theme\":\"unknown\"}", "{\"ui_theme\":42}",
+                             "{\"ui_theme\":null}"}) {
+        auto cfg = AppConfig::defaults();
+        CHECK(from_json(text, cfg));
+        CHECK(static_cast<int>(cfg.ui_theme) == 0);
+    }
+    for (int bad : {-1, 4, 999}) {
+        auto cfg = AppConfig::defaults();
+        cfg.ui_theme = static_cast<UiTheme>(bad);
+        CHECK(validate(cfg, {0, 0, 1920, 1080}));
+        CHECK(static_cast<int>(cfg.ui_theme) == 0);
+    }
+}
+
 int main() {
     std::printf("=== magnifier core tests ===\n");
     test_shapes();
@@ -1692,6 +1720,7 @@ int main() {
     test_output_edge_drag();
     test_floating_zoom();
     test_overlay_interactions();
+    test_ui_theme_config();
     test_hotkey_text();
     test_selection_slots();
     test_interaction_state_machine();

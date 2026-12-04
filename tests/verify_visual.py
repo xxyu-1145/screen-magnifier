@@ -147,8 +147,8 @@ def status_of(pid: int) -> str:
     def cb(h, _):
         b = ctypes.create_unicode_buffer(4096)
         u.GetWindowTextW(h, b, 4096)
-        if " fps" in b.value:
-            out.append(b.value.split("\n")[0])
+        if u.GetDlgCtrlID(h) == 1400:
+            out.append(b.value)  # status is multiline; keep counters and notices
         return True
 
     for h, _, _ in find(pid, "MagControlWindow"):

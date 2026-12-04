@@ -36,6 +36,7 @@ enum class ColorFilter {
 };
 
 enum class WheelZoomMode { Direct = 0, CtrlOnly = 1, Disabled = 2 };
+enum class UiTheme { SwissLight = 0, FluentLight = 1, FluentDark = 2, System = 3 };
 
 // Returns complete 120-unit notches, keeping high-resolution wheel residue.
 // A rejected gesture clears residue so it cannot leak into a later gesture.
@@ -126,6 +127,7 @@ struct AppConfig {
     // --- interface ---
     // Chinese out of the box; switchable at run time from the settings window.
     Language language{Language::Chinese};
+    UiTheme ui_theme{UiTheme::SwissLight};
 
     // --- hotkeys ---
     std::array<HotkeyChord, kHotkeyCount> hotkeys{};

@@ -2,9 +2,8 @@
 //
 // There is no resource compiler in this toolchain, so every control is created
 // in code and the window paints its own chrome. The painting goes through GDI+
-// (see ui_draw.h) rather than GDI's RoundRect, because a flat fill behind a
-// one-pixel pen reads as a wireframe: anti-aliased paths, gradients and soft
-// shadows are what make a surface look rendered.
+// (see ui_draw.h). Native EDITs retain their text input semantics inside
+// palette-driven rounded containers; drawers only change child visibility.
 //
 // Labels are real static controls, so their text goes through the same text
 // stack as the rest of the system, and every string comes from core/i18n.h.
@@ -12,6 +11,7 @@
 #include "app/control_window.h"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <windowsx.h>   // GET_X_LPARAM
 
 #include <algorithm>
@@ -22,6 +22,7 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <vector>
 
 #include "app/ui_draw.h"
 #include "core/i18n.h"
@@ -92,6 +93,9 @@ enum : int {
     kIdStartMinimized = 1231,
     kIdStartInPassThrough = 1232,
     kIdColorFilterFirst = 1240,
+    kIdThemeFirst = 1244,
+    kIdToggleAdvanced = 1250,
+    kIdToggleHotkeys = 1251,
     kIdPickRegion = 1300,
     kIdStartStop = 1301,
     kIdSaveSettings = 1302,
@@ -182,7 +186,7 @@ static_assert(sizeof(kHk1Order) / sizeof(kHk1Order[0]) +
                   kHotkeyCount,
               "every hotkey action must appear once in the two hotkey cards");
 
-enum class ButtonKind { Primary, Secondary, Segment, Checkbox };
+enum class ButtonKind { Primary = 1, Secondary, Segment, Checkbox, Drawer };
 
 int scaled(int value, UINT dpi) { return MulDiv(value, static_cast<int>(dpi), 96); }
 
@@ -373,33 +377,19 @@ void slider_paint(HWND slider) {
         SolidBrush backdrop(th.card);
         g.FillRectangle(&backdrop, 0, 0, w, h);
         fill_round(g, Gdiplus::RectF(track_x0, track_y, track_x1 - track_x0, track_h),
-                   track_h * 0.5f, Gdiplus::Color(255, 0xDB, 0xE0, 0xEA));
+                   track_h * 0.5f, th.field_edge);
         if (thumb_x - track_x0 > 0.5f) {
-            const Gdiplus::Color fill_top =
-                enabled ? th.accent : Gdiplus::Color(255, 0xB8, 0xC0, 0xCE);
-            const Gdiplus::Color fill_bot =
-                enabled ? Gdiplus::Color(255, 0x2E, 0x66, 0xD0)
-                        : Gdiplus::Color(255, 0xA8, 0xB2, 0xC2);
-            fill_round_vertical(g, Gdiplus::RectF(track_x0, track_y, thumb_x - track_x0, track_h),
-                                track_h * 0.5f, fill_top, fill_bot);
+            fill_round(g, Gdiplus::RectF(track_x0, track_y, thumb_x - track_x0, track_h),
+                       track_h * 0.5f, enabled ? th.accent : th.text_disabled);
         }
 
         const Gdiplus::RectF knob{thumb_x - thumb_r, h * 0.5f - thumb_r, thumb_r * 2.0f,
                                   thumb_r * 2.0f};
-        for (int i = 4; i >= 1; --i) {
-            const float grow = static_cast<float>(i) * 1.0f;
-            GraphicsPath ring;
-            ring.AddEllipse(knob.X - grow, knob.Y - grow + 1.2f, knob.Width + 2 * grow,
-                            knob.Height + 2 * grow);
-            SolidBrush shadow(Gdiplus::Color(enabled ? 22 : 10, 0x1B, 0x24, 0x38));
-            g.FillPath(&shadow, &ring);
-        }
         GraphicsPath knob_path;
         knob_path.AddEllipse(knob);
-        SolidBrush body(enabled ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF)
-                                : Gdiplus::Color(255, 0xF1, 0xF3, 0xF7));
+        SolidBrush body(enabled ? th.card : th.field);
         g.FillPath(&body, &knob_path);
-        Pen ring_pen(enabled ? th.accent : Gdiplus::Color(255, 0xB8, 0xC0, 0xCE),
+        Pen ring_pen(enabled ? th.accent : th.text_disabled,
                      std::max(1.6f, h * 0.075f));
         g.DrawPath(&ring_pen, &knob_path);
     }
@@ -505,122 +495,78 @@ void paint_button(const DRAWITEMSTRUCT* dis, ButtonKind kind, bool checked, bool
     const int width = dis->rcItem.right - dis->rcItem.left;
     const int height = dis->rcItem.bottom - dis->rcItem.top;
     if (width <= 0 || height <= 0) return;
-
-    const Gdiplus::RectF box(0.5f, 0.5f, static_cast<float>(width) - 1.0f,
-                             static_cast<float>(height) - 1.0f);
     const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
     const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-
-    wchar_t label[192] = {};
-    GetWindowTextW(dis->hwndItem, label, 192);
-
-    Bitmap buffer(width, height, PixelFormat32bppPARGB);
-    // A plain bitmap defaults to 96 DPI and the Graphics inherits that, so the
-    // point-sized fonts drawn into it kept their 100 % size while the layout
-    // rectangles around them grew with the monitor. Match the control's DPI or
-    // the label shrinks inside the button at 125 % and above.
     const UINT dpi = dpi_for(dis->hwndItem);
+    const float scale = static_cast<float>(dpi) / 96.0f;
+    const Gdiplus::RectF box(0.5f, 0.5f, width - 1.0f, height - 1.0f);
+    wchar_t label[384] = {};
+    GetWindowTextW(dis->hwndItem, label, 384);
+    Bitmap buffer(width, height, PixelFormat32bppPARGB);
     buffer.SetResolution(static_cast<REAL>(dpi), static_cast<REAL>(dpi));
     {
         Graphics g(&buffer);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
-        // AntiAliasGridFit, not ClearType: these bitmaps carry alpha, and
-        // ClearType's subpixel filtering fringes glyph edges on a transparent
-        // surface, which reads as text that is too heavy.
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
-
         SolidBrush under(backdrop);
         g.FillRectangle(&under, 0, 0, width, height);
-
-        const float radius = std::min(11.0f, box.Height * 0.30f);
-
-        if (kind == ButtonKind::Checkbox) {
-            // A drawn box on the left, the caption beside it.
-            const float side = std::min(box.Height - 4.0f, 20.0f);
-            const Gdiplus::RectF mark{box.X, box.Y + (box.Height - side) * 0.5f, side, side};
-            const float r = side * 0.30f;
-            const float d = r * 2.0f;
-            GraphicsPath path;
-            path.AddArc(mark.X, mark.Y, d, d, 180.0f, 90.0f);
-            path.AddArc(mark.GetRight() - d, mark.Y, d, d, 270.0f, 90.0f);
-            path.AddArc(mark.GetRight() - d, mark.GetBottom() - d, d, d, 0.0f, 90.0f);
-            path.AddArc(mark.X, mark.GetBottom() - d, d, d, 90.0f, 90.0f);
-            path.CloseFigure();
-
-            if (checked) {
-                fill_round_vertical(g, mark, r, pressed ? th.accent_dark : th.accent,
-                                    pressed ? th.accent_dark : th.accent);
-                draw_check(g, mark, Gdiplus::Color(255, 0xFF, 0xFF, 0xFF),
-                           std::max(1.7f, side * 0.15f));
-            } else {
-                SolidBrush fill(hovered ? Gdiplus::Color(255, 0xF3, 0xF6, 0xFB) : th.field);
-                g.FillPath(&fill, &path);
-                Pen edge(hovered ? th.accent : th.field_edge, 1.4f);
-                g.DrawPath(&edge, &path);
-            }
-
-            Font font(th.body_family, th.body_size, FontStyleRegular, UnitPoint);
-            const Gdiplus::RectF text_box{mark.GetRight() + 9.0f, box.Y,
-                                          box.GetRight() - mark.GetRight() - 9.0f, box.Height};
-            draw_text(g, label, text_box, font, disabled ? th.text_muted : th.text,
-                      TextLeft | TextVCenter | TextEllipsis);
-        } else if (kind == ButtonKind::Primary) {
-            Gdiplus::RectF shadow = box;
-            shadow.Offset(0.0f, 1.0f);
-            ui::drop_shadow(g, shadow, radius, 3.5f, 96);
-            const Gdiplus::Color top =
-                pressed ? th.accent_dark : Gdiplus::Color(255, 0x5C, 0x98, 0xF5);
-            const Gdiplus::Color bottom = pressed ? th.accent_dark : th.accent;
-            fill_round_vertical(g, box, radius, top, bottom);
-            // A lighter line just inside the top edge is what gives a flat
-            // button its sense of being lit.
-            GraphicsPath inner;
-            round_rect_path(inner,
-                            Gdiplus::RectF(box.X + 1.0f, box.Y + 1.0f, box.Width - 2.0f,
-                                           box.Height - 2.0f),
-                            std::max(1.0f, radius - 1.0f));
-            Pen gloss(Gdiplus::Color(58, 0xFF, 0xFF, 0xFF), 1.0f);
-            g.DrawPath(&gloss, &inner);
-
-            Font font(th.body_family, th.body_size, FontStyleBold, UnitPoint);
-            draw_text(g, label, box, font, th.on_accent, TextCenter | TextVCenter | TextEllipsis);
-        } else {
-            if (checked) {
-                fill_round_vertical(g, box, radius, pressed ? th.accent_dark : th.accent,
-                                    pressed ? th.accent_dark : Gdiplus::Color(255, 0x2E, 0x66, 0xD0));
-                Pen gloss(Gdiplus::Color(52, 0xFF, 0xFF, 0xFF), 1.0f);
-                GraphicsPath inner;
-                round_rect_path(inner,
-                                Gdiplus::RectF(box.X + 1.0f, box.Y + 1.0f, box.Width - 2.0f,
-                                               box.Height - 2.0f),
-                                std::max(1.0f, radius - 1.0f));
-                g.DrawPath(&gloss, &inner);
-            } else {
-                const Gdiplus::Color top =
-                    hovered ? Gdiplus::Color(255, 0xFF, 0xFF, 0xFF) : th.control;
-                const Gdiplus::Color bottom =
-                    hovered ? Gdiplus::Color(255, 0xF3, 0xF7, 0xFD) : th.control;
-                fill_round_vertical(g, box, radius, top, bottom);
-                GraphicsPath path;
-                round_rect_path(path,
-                                Gdiplus::RectF(box.X + 0.65f, box.Y + 0.65f, box.Width - 1.3f,
-                                               box.Height - 1.3f),
-                                std::max(1.0f, radius - 0.65f));
-                Pen edge(hovered ? th.accent : th.control_edge, 1.3f);
-                g.DrawPath(&edge, &path);
-            }
-
-            Font font(th.body_family, th.body_size,
-                      checked ? FontStyleBold : FontStyleRegular, UnitPoint);
-            draw_text(g, label, box, font, disabled ? th.text_muted : checked ? th.on_accent : th.text,
-                      TextCenter | TextVCenter | TextEllipsis);
+        Font font(th.body_family, kind==ButtonKind::Segment ? th.label_size : th.body_size,
+                  FontStyleRegular, UnitPoint);
+        if(kind==ButtonKind::Segment) {
+            const float inset=2*scale, extent=height+2*inset;
+            const bool first=GetPropW(dis->hwndItem,L"MagRailFirst")!=nullptr;
+            const bool last=GetPropW(dis->hwndItem,L"MagRailLast")!=nullptr;
+            const float left=first ? -inset : -extent;
+            const float right=last ? width+inset : width+extent;
+            fill_round(g,{left,-inset,right-left,extent},extent*0.5f,th.field);
         }
+        const auto text = disabled ? th.text_disabled : th.text;
+        if (kind == ButtonKind::Checkbox) {
+            const float h = 17.0f * scale;
+            const Gdiplus::RectF track{box.X+1, (height-h)*0.5f, 30.0f*scale, h};
+            fill_round(g, track, h*0.5f, disabled ? th.field_edge :
+                       checked ? (hovered ? th.accent_dark : th.accent) :
+                       (hovered ? th.text_muted : th.toggle_off));
+            const float inset = 2.0f * scale;
+            const float side = h - 2*inset;
+            const float x = checked ? track.GetRight()-inset-side : track.X+inset;
+            SolidBrush knob(disabled ? th.field : th.on_accent);
+            g.FillEllipse(&knob, x, track.Y+inset, side, side);
+            draw_text(g, label, {track.GetRight()+8*scale, box.Y,
+                box.GetRight()-track.GetRight()-8*scale, box.Height}, font, text, TextVCenter);
+        } else if (kind == ButtonKind::Drawer) {
+            fill_round(g, box, 8*scale, hovered ? th.field_hover : th.card);
+            stroke_round(g, box, 8*scale, th.card_edge, 1.0f);
+            std::wstring title = label;
+            const auto split = title.find(L'\t');
+            const std::wstring summary = split == std::wstring::npos ? L"" : title.substr(split+1);
+            if (split != std::wstring::npos) title.resize(split);
+            Font small(th.body_family, th.label_size, FontStyleRegular, UnitPoint);
+            const float sw = measure(g, summary.c_str(), small).Width;
+            draw_text(g, title.c_str(), {12*scale, box.Y, box.Width-sw-32*scale, box.Height},
+                      font, th.text, TextVCenter);
+            draw_text(g, summary.c_str(), {box.Width-sw-12*scale, box.Y, sw, box.Height},
+                      small, th.text_muted, TextRight | TextVCenter);
+        } else {
+            const bool accent = kind == ButtonKind::Primary || checked;
+            const auto fill = disabled ? th.field : accent ?
+                ((hovered || pressed) ? th.accent_dark : th.accent) :
+                hovered ? th.field_hover : kind == ButtonKind::Segment ? th.field : th.control;
+            const float radius = kind == ButtonKind::Segment ? box.Height*0.5f : 7*scale;
+            fill_round(g, box, radius, fill);
+            if (kind != ButtonKind::Segment)
+                stroke_round(g, box, radius, accent ? fill : hovered ? th.accent : th.control_edge, 1.0f);
+            const float padding=(kind==ButtonKind::Segment?3:6)*scale;
+            draw_text(g, label, {box.X+padding, box.Y, box.Width-2*padding, box.Height}, font,
+                      disabled ? th.text_disabled : accent ? th.on_accent : th.text,
+                      TextCenter | TextVCenter);
+        }
+        if ((dis->itemState & ODS_FOCUS) && !disabled)
+            stroke_round(g, {2.5f, 2.5f, width-5.0f, height-5.0f},
+                         6*scale, checked ? th.on_accent : th.text_muted, 1.0f);
     }
-
     Graphics screen(dis->hDC);
-    screen.DrawImage(&buffer, static_cast<int>(dis->rcItem.left),
-                     static_cast<int>(dis->rcItem.top));
+    screen.DrawImage(&buffer, static_cast<int>(dis->rcItem.left), static_cast<int>(dis->rcItem.top), width, height);
 }
 
 // ===========================================================================
@@ -657,7 +603,13 @@ LRESULT CALLBACK button_subclass(HWND hwnd, UINT message, WPARAM wparam, LPARAM 
         case WM_LBUTTONDOWN:
             // Clicking anything ends a pending chord capture, so it can never
             // latch and swallow every later keystroke.
-            if (self) self->cancel_chord_capture();
+            if (self && (GetDlgCtrlID(hwnd) < kIdHotkeyFirst ||
+                         GetDlgCtrlID(hwnd) >= kIdHotkeyFirst+static_cast<int>(kHotkeyCount)))
+                self->cancel_chord_capture();
+            break;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            InvalidateRect(GetParent(hwnd), nullptr, FALSE);
             break;
         default:
             break;
@@ -732,7 +684,7 @@ Gdiplus::Color backdrop_under(HWND hwnd, const RECT* cards, int card_count, cons
             return th.card;
         }
     }
-    if (item.bottom <= header.bottom) return Gdiplus::Color(255, 0xFF, 0xFF, 0xFF);
+    if (item.bottom <= header.bottom) return th.card;
 
     RECT client{};
     GetClientRect(hwnd, &client);
@@ -765,6 +717,7 @@ struct ControlWindow::Impl {
     // One editable factor under each preset button: the button jumps there, the
     // field says what "there" is.
     HWND preset_edit[kPresetCount]{};
+    HWND preset_caption{nullptr};
 
     HWND shape_caption{nullptr};
     HWND shape[4]{};
@@ -812,6 +765,25 @@ struct ControlWindow::Impl {
     HWND fps_btn[4]{};
     HWND cfilter_caption{nullptr};
     HWND cfilter_btn[3]{};
+    HWND theme_caption{nullptr};
+    HWND theme_btn[4]{};
+    HWND advanced_toggle{nullptr};
+    HWND hotkeys_toggle{nullptr};
+    HWND hotkeys_hint{nullptr};
+    bool advanced_open{false};
+    bool hotkeys_open{false};
+    std::vector<HWND> advanced_controls;
+    std::vector<HWND> hotkey_controls;
+    struct Field { HWND edit; RECT rect; };
+    std::vector<Field> fields;
+    std::vector<RECT> rails;
+    HBRUSH card_brush{nullptr};
+    HBRUSH field_brush{nullptr};
+    HBRUSH page_brush{nullptr};
+    HWND tooltip{nullptr};
+    std::vector<HWND> tooltip_controls;
+    std::wstring tooltip_buffer;
+    bool laying_out{false};
     HWND exclude{nullptr};
     HWND border{nullptr};
     HWND show_cursor{nullptr};
@@ -952,6 +924,7 @@ void ControlWindow::create(HINSTANCE instance, Callbacks callbacks,
 
     build_controls();
     apply_font();
+    apply_theme();
     layout_controls(0, 0, true);
 }
 
@@ -965,6 +938,12 @@ void ControlWindow::destroy() noexcept {
         if (impl_->title_font) DeleteObject(impl_->title_font);
         if (impl_->icon_large) DestroyIcon(impl_->icon_large);
         if (impl_->icon_small) DestroyIcon(impl_->icon_small);
+        if (impl_->tooltip) DestroyWindow(impl_->tooltip);
+        if (impl_->card_brush) DeleteObject(impl_->card_brush);
+        if (impl_->field_brush) DeleteObject(impl_->field_brush);
+        if (impl_->page_brush) DeleteObject(impl_->page_brush);
+        impl_->tooltip = nullptr;
+        impl_->card_brush = impl_->field_brush = impl_->page_brush = nullptr;
         impl_->body_font = nullptr;
         impl_->title_font = nullptr;
         impl_->icon_large = nullptr;
@@ -980,8 +959,8 @@ void ControlWindow::destroy() noexcept {
 void ControlWindow::build_controls() {
     auto& s = *impl_;
     const DWORD base = SS_LEFT | SS_CENTERIMAGE;
-    const DWORD edit = ES_LEFT | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL;
-    const DWORD edit_ex = WS_EX_CLIENTEDGE;
+    const DWORD edit = ES_LEFT | WS_TABSTOP | ES_AUTOHSCROLL;
+    const DWORD edit_ex = 0;
 
     auto make = [&](const wchar_t* cls, const wchar_t* text, DWORD style, DWORD ex, int id) {
         return CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, hwnd_,
@@ -1000,6 +979,7 @@ void ControlWindow::build_controls() {
 
     // --- magnification ---
     s.zoom_caption = make(L"STATIC", tr(Str::SectionZoom), base, 0, kIdLabel);
+    s.preset_caption = make(L"STATIC", tr(Str::PresetValues), base, 0, kIdLabel);
     // Editable as well as slidable: the slider is fine for a nudge, but typing
     // the number is how anyone reaches the factor they actually have in mind.
     // It keeps the read-out's id and shows the same "4.00x" text.
@@ -1106,10 +1086,30 @@ void ControlWindow::build_controls() {
         ownerdraw(tr(Str::StartInPassThrough), kIdStartInPassThrough, ButtonKind::Checkbox);
     s.start_minimized =
         ownerdraw(tr(Str::StartMinimized), kIdStartMinimized, ButtonKind::Checkbox);
+    s.theme_caption = make(L"STATIC", tr(Str::UiThemeLabel), base, 0, kIdLabel);
+    const Str theme_labels[] = {Str::UiThemeSwiss, Str::UiThemeLight, Str::UiThemeDark, Str::UiThemeSystem};
+    for (int i = 0; i < 4; ++i)
+        s.theme_btn[i] = ownerdraw(tr(theme_labels[i]), kIdThemeFirst+i, ButtonKind::Segment);
+    s.advanced_toggle = ownerdraw(L"", kIdToggleAdvanced, ButtonKind::Drawer);
+    s.hotkeys_toggle = ownerdraw(L"", kIdToggleHotkeys, ButtonKind::Drawer);
+    s.hotkeys_hint = make(L"STATIC", tr(Str::HotkeyHint), base, 0, kIdLabel);
+
+    s.advanced_controls = {s.rnd_caption, s.filter_caption, s.fps_caption, s.cfilter_caption,
+        s.theme_caption, s.exclude, s.border, s.show_cursor, s.scale_cursor, s.show_crosshair,
+        s.startup_caption, s.launch_startup, s.start_pass_through, s.start_minimized, s.strict};
+    for (HWND h : s.filter) s.advanced_controls.push_back(h);
+    for (HWND h : s.fps_btn) s.advanced_controls.push_back(h);
+    for (HWND h : s.cfilter_btn) s.advanced_controls.push_back(h);
+    for (HWND h : s.theme_btn) s.advanced_controls.push_back(h);
+    s.hotkey_controls = {s.hk_caption, s.hk_caption2, s.hotkeys_hint};
+    for (HWND h : s.hk_label) s.hotkey_controls.push_back(h);
+    for (HWND h : s.hk_edit) s.hotkey_controls.push_back(h);
+    for (HWND h : s.advanced_controls) ShowWindow(h, SW_HIDE);
+    for (HWND h : s.hotkey_controls) ShowWindow(h, SW_HIDE);
 
     // --- status and actions ---
     s.status_text =
-        make(L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE | SS_ENDELLIPSIS, 0, kIdStatusLine);
+        make(L"STATIC", L"", SS_LEFT, 0, kIdStatusLine);
     s.pick = ownerdraw(tr(Str::PickRegion), kIdPickRegion, ButtonKind::Secondary);
     s.startstop = ownerdraw(tr(Str::StartMagnifier), kIdStartStop, ButtonKind::Primary);
     s.freeze_btn = ownerdraw(tr(Str::FreezeFrame), kIdFreezeFrame, ButtonKind::Secondary);
@@ -1163,8 +1163,41 @@ void ControlWindow::build_controls() {
         }
     }
 
+    for (HWND h : {s.advanced_toggle, s.hotkeys_toggle})
+        SetWindowSubclass(h, &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+    for (HWND h : s.theme_btn)
+        SetWindowSubclass(h, &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
+    for (HWND h : {s.zoom_value, s.out_w, s.out_h, s.dwell_ms})
+        SetWindowSubclass(h, &button_subclass, 2, reinterpret_cast<DWORD_PTR>(this));
+    for (HWND h : s.preset_edit)
+        SetWindowSubclass(h, &button_subclass, 2, reinterpret_cast<DWORD_PTR>(this));
+    for (HWND h : s.hk_edit)
+        SetWindowSubclass(h, &button_subclass, 2, reinterpret_cast<DWORD_PTR>(this));
+
+    s.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+        CW_USEDEFAULT, CW_USEDEFAULT, hwnd_, nullptr, instance_, nullptr);
+    if (s.tooltip) {
+        SendMessageW(s.tooltip, TTM_SETMAXTIPWIDTH, 0, scaled(360, dpi_for(hwnd_)));
+        SendMessageW(s.tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 500);
+        SendMessageW(s.tooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
+        s.tooltip_controls = {s.follow_cursor, s.floating_lens, s.dwell_check, s.dwell_ms};
+        for (HWND h : s.wheel_btn) s.tooltip_controls.push_back(h);
+        for (HWND h : s.slot) s.tooltip_controls.push_back(h);
+        for (HWND h : s.preset_edit) s.tooltip_controls.push_back(h);
+        for (HWND h : s.tooltip_controls) {
+            TOOLINFOW ti{sizeof(ti)};
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = hwnd_;
+            ti.uId = reinterpret_cast<UINT_PTR>(h);
+            ti.lpszText = LPSTR_TEXTCALLBACKW;
+            SendMessageW(s.tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
+    }
+
     refresh_preset_labels();
     refresh_filter_labels();
+    refresh_drawer_labels();
 }
 
 void ControlWindow::apply_font() {
@@ -1193,480 +1226,249 @@ void ControlWindow::apply_font() {
 
 void ControlWindow::layout_controls(int client_w, int client_h, bool resize_window) {
     auto& s = *impl_;
+    if (s.laying_out) return;
+    s.laying_out = true;
     const UINT dpi = dpi_for(hwnd_);
-    // Several callers pass 0 for a dimension they do not know; the live client
-    // rect is the truth, and the scroll math below is wrong without it.
-    {
-        RECT live{};
-        GetClientRect(hwnd_, &live);
-        if (client_w <= 0) client_w = static_cast<int>(live.right);
-        if (client_h <= 0) client_h = static_cast<int>(live.bottom);
-    }
-    const int pad = scaled(18, dpi);
-    const int card_pad = scaled(12, dpi);
-    const int row = scaled(26, dpi);
-    const int hk_row = scaled(23, dpi);
-    const int gap = scaled(8, dpi);
-    const int title_h = scaled(20, dpi);
-    int chord_w = scaled(140, dpi);
-    const int seg_h = scaled(32, dpi);
-    const int preset_h = scaled(30, dpi);
-    const int slider_h = scaled(26, dpi);
-    const int field_h = scaled(26, dpi);
-    const int col_gap = scaled(14, dpi);
-    const int header_h = scaled(62, dpi);
-    const int status_h = scaled(24, dpi);
-    const int button_h = scaled(38, dpi);
-
-    // The label column is measured from the widest label rather than guessed.
-    // English and Chinese differ by a factor of three in width, and a guessed
-    // column is exactly what clipped "显示 / 隐藏放大镜" under its chord field.
-    int label_w = scaled(130, dpi);
-    {
-        HDC dc = GetDC(hwnd_);
-        if (dc != nullptr && s.body_font != nullptr) {
-            const HGDIOBJ old_font = SelectObject(dc, s.body_font);
-            for (std::size_t i = 0; i < kHotkeyCount; ++i) {
-                if (!s.hk_label[i]) continue;
-                wchar_t text[160] = {};
-                GetWindowTextW(s.hk_label[i], text, 160);
-                SIZE size{};
-                if (GetTextExtentPoint32W(dc, text, static_cast<int>(std::wcslen(text)),
-                                          &size)) {
-                    label_w = std::max(label_w, static_cast<int>(size.cx) + scaled(16, dpi));
-                }
-            }
-            SelectObject(dc, old_font);
+    const auto px = [dpi](int value) { return scaled(value, dpi); };
+    RECT live{};
+    GetClientRect(hwnd_, &live);
+    if (client_w <= 0) client_w = live.right;
+    if (client_h <= 0) client_h = live.bottom;
+    const int pad = px(16), cp = px(12), gap = px(6), cg = px(12);
+    const int row = px(24), title_h = px(22), field_h = px(26);
+    const int slider_h = px(22), segment_h = px(30), header_h = px(52);
+    const int drawer_h = px(34), status_h = px(60), button_h = px(32);
+    const int hk_row = px(29), chord_w = px(140);
+    int label_w = px(160);
+    HDC dc = GetDC(hwnd_);
+    if (dc && s.body_font) {
+        const auto previous = SelectObject(dc, s.body_font);
+        for (HWND h : s.hk_label) {
+            wchar_t label[160]{};
+            GetWindowTextW(h, label, 160);
+            SIZE extent{};
+            GetTextExtentPoint32W(dc, label, static_cast<int>(std::wcslen(label)), &extent);
+            label_w = std::max(label_w, static_cast<int>(extent.cx)+px(8));
         }
-        if (dc != nullptr) ReleaseDC(hwnd_, dc);
+        SelectObject(dc, previous);
     }
+    if (dc) ReleaseDC(hwnd_, dc);
+    // Common settings determine the two-column floor. The chord labels still
+    // measure their real font, and horizontal scrolling keeps that floor usable
+    // on narrow/high-DPI monitors instead of truncating the captions.
+    const int col_min = std::max(px(326), label_w+gap+chord_w+2*cp);
+    const int natural = 2*col_min+cg+2*pad;
+    const int h_zoom = field_h+slider_h+gap+segment_h+px(18)+field_h+2*cp;
+    const int h_shape = title_h+segment_h+gap+row+gap+slider_h+2*cp;
+    const int h_output = title_h+2*row+2*slider_h+3*gap+2*cp;
+    const int h_act = title_h+4*row+3*gap+2*cp;
+    const int common_h = std::max(h_zoom+gap+h_shape, h_output+gap+h_act);
+    const int h_render = title_h+8*row+7*gap+2*cp;
+    const int h_start = title_h+4*row+3*gap+2*cp;
+    const int h_hotkeys = title_h+12*hk_row+2*cp;
+    const int footer_h = gap+status_h+gap+button_h+pad;
+    const int natural_h = header_h+gap+common_h+gap+drawer_h+gap+
+        (s.advanced_open ? std::max(h_render,h_start)+gap : 0)+drawer_h+gap+
+        (s.hotkeys_open ? px(24)+h_hotkeys+gap : 0)+footer_h;
 
-    // --- the shape of one card ---------------------------------------------
-    //
-    // No card's height depends on the column it lands in, because every card
-    // reflows inside whatever width it is given. That is what lets the whole
-    // arrangement be solved from a list of heights before anything is placed.
-    // Equal columns, three of them. Equal is what makes the window read as one
-    // grid rather than three strips; three keeps the cards short without making
-    // any single column so wide that the middle of the window is empty.
-    constexpr int kColumns = 3;
-
+    MONITORINFO monitor{sizeof(monitor)};
     RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int work_w = static_cast<int>(work.right - work.left);
-    const int work_h = static_cast<int>(work.bottom - work.top);
-
-    int hk_row_w = label_w + gap + chord_w;
-    // Below this a card's own contents start to collide, so it is the floor for
-    // a column. Every card but the chords reflows inside far less than this --
-    // the output fields are the widest of them at about 290 -- so it is a chord
-    // row that sets the width, and the whole window is only as wide as three of
-    // those plus the gaps.
-    //
-    // The work area caps what a frame can be, though: at 200 % scaling the
-    // natural width runs past even a 1920-wide screen, and WM_GETMINMAXINFO
-    // would then forbid the only size that fits. The chord field is the one
-    // element with room to give, so squeeze it first and keep three usable
-    // columns; below that the overflow is accepted rather than reflowed.
-    const int max_frame_w = work_w - scaled(20, dpi);
-    const int frame_fixed = 2 * pad + (kColumns - 1) * col_gap;
-    if (frame_fixed + kColumns * (std::max(scaled(285, dpi), hk_row_w) + 2 * card_pad)
-        > max_frame_w) {
-        const int col_budget = std::max(scaled(285, dpi),
-                                        (max_frame_w - frame_fixed) / kColumns
-                                            - 2 * card_pad);
-        chord_w = std::max(scaled(70, dpi), chord_w - (hk_row_w - col_budget));
-        hk_row_w = label_w + gap + chord_w;
-    }
-    const int col_min = std::max(scaled(285, dpi), hk_row_w) + 2 * card_pad;
-
-    constexpr int hk1_rows = static_cast<int>(sizeof(kHk1Order) / sizeof(kHk1Order[0]));
-    constexpr int hk2_rows = static_cast<int>(sizeof(kHk2Order) / sizeof(kHk2Order[0]));
-
-    const int h_zoom = field_h + slider_h + gap + preset_h + gap + field_h + 2 * card_pad;
-    const int h_shape = title_h + seg_h + gap + row + gap + slider_h + 2 * card_pad;
-    const int h_output = title_h + 2 * row + 2 * slider_h + 3 * gap + 2 * card_pad;
-    const int h_act = title_h + 4 * row + 3 * gap + 2 * card_pad;
-    const int h_rnd = title_h + 7 * row + 6 * gap + 2 * card_pad;
-    const int h_startup = title_h + 2 * row + gap + 2 * card_pad;
-    const int h_hk1 = title_h + hk1_rows * hk_row + 2 * card_pad;
-    const int h_hk2 = title_h + hk2_rows * hk_row + 2 * card_pad;
-
-    enum CardIndex { kHk1, kHk2, kZoom, kOutput, kAct, kRnd, kShape, kStartup, kCardCount };
-    const int heights[kCardCount] = {h_hk1, h_hk2, h_zoom,  h_output,
-                                     h_act, h_rnd, h_shape, h_startup};
-
-    const int natural = kColumns * col_min + (kColumns - 1) * col_gap + 2 * pad;
-    const int width = client_w > 0 ? std::max(client_w, natural) : natural;
-    const int col_w = (width - 2 * pad - (kColumns - 1) * col_gap) / kColumns;
-    s.content_width = width;
-
-    // --- which card goes in which column -----------------------------------
-    //
-    // Fixed rather than packed so switching language never shuffles cards.
-    // Rebalanced across all three columns (~691 / ~630 / ~728 px at 125 % DPI)
-    // to keep the whole 8-card window comfortably under 3/4 of the work area.
-    const int card_col[kCardCount] = {
-        2,  // kHk1     chords for display and zoom (12 rows)
-        1,  // kHk2     chords for window and regions (12 rows)
-        0,  // kZoom
-        1,  // kOutput
-        2,  // kAct     interaction + follow cursor / floating lens
-        0,  // kRnd
-        0,  // kShape
-        2,  // kStartup launch at startup + pass-through + start minimized
-    };
-    int col_used[kColumns] = {0, 0, 0};
-    int col_cards[kColumns] = {0, 0, 0};
-    for (int i = 0; i < kCardCount; ++i) {
-        const int c = card_col[i];
-        col_used[c] += (col_cards[c] > 0 ? gap : 0) + heights[i];
-        ++col_cards[c];
-    }
-    int body_h = 0;
-    int most_gaps = 0;
-    for (int c = 0; c < kColumns; ++c) {
-        body_h = std::max(body_h, col_used[c]);
-        most_gaps = std::max(most_gaps, col_cards[c] - 1);
-    }
-
-    const int footer_h = gap + status_h + scaled(8, dpi) + button_h + pad;
-    const int natural_h = header_h + gap + body_h + footer_h;
-
-    // A window taller than the cards need opens them up a little, and the footer
-    // drops to the bottom edge rather than riding up with the last card. Capped,
-    // or a very stretched window would look like a list of unrelated boxes.
-    int body_gap = gap;
-    if (client_h > 0 && most_gaps > 0) {
-        const int slack = client_h - natural_h;
-        if (slack > 0) body_gap += std::min(scaled(18, dpi), slack / most_gaps);
-    }
-
-    // A work area smaller than the natural layout used to strand controls out
-    // of reach, with WM_GETMINMAXINFO forbidding the only size that fit. The
-    // window now scrolls as one unit along either axis -- header, cards and
-    // footer all shift together, so nothing scrolls under a fixed band and no
-    // child ever overlaps another.
-    const bool hscrollable = !resize_window && client_w > 0 && natural > client_w;
-    if (hscrollable) {
-        s.scroll_x = std::clamp(s.scroll_x, 0, natural - client_w);
-    } else {
-        s.scroll_x = 0;
-    }
-    const bool scrollable = !resize_window && client_h > 0 && natural_h > client_h;
-    if (scrollable) {
-        s.scroll_y = std::clamp(s.scroll_y, 0, natural_h - client_h);
-    } else {
-        s.scroll_y = 0;
-    }
-    const int dx = -s.scroll_x;
-    const int dy = -s.scroll_y;
-
-    auto place = [&](HWND h, int x, int top, int w, int hgt) {
-        if (h) MoveWindow(h, x, top, std::max(1, w), std::max(1, hgt), TRUE);
-    };
-
-    s.card_count = 0;
-    s.content_height = 0;
-
-    // --- header, spanning every column ---
-    s.header = RECT{dx, dy, width + dx, header_h + dy};
-    {
-        const int toggle_w = scaled(72, dpi);
-        const int toggle_h = scaled(32, dpi);
-        const int toggle_y = s.header.top + (header_h - toggle_h) / 2;
-        const int restore_w = scaled(108, dpi);
-        const int restore_rel_x = width - pad - 2 * toggle_w - 2 * gap - restore_w;
-        place(s.title, dx + pad, dy, std::max(scaled(140, dpi), restore_rel_x - gap - pad),
-              header_h);
-        place(s.restore, dx + restore_rel_x, toggle_y, restore_w, toggle_h);
-        place(s.lang[0], dx + width - pad - 2 * toggle_w - gap, toggle_y, toggle_w, toggle_h);
-        place(s.lang[1], dx + width - pad - toggle_w, toggle_y, toggle_w, toggle_h);
-    }
-
-    int col_y[kColumns];
-    for (int c = 0; c < kColumns; ++c) col_y[c] = s.header.bottom + gap;
-    int body_bottom = s.header.bottom + gap;
-
-    auto next_card = [&](int index) {
-        const int c = card_col[index];
-        const int x = dx + pad + c * (col_w + col_gap);
-        const RECT r{x, col_y[c], x + col_w, col_y[c] + heights[index]};
-        col_y[c] = r.bottom + body_gap;
-        body_bottom = std::max(body_bottom, static_cast<int>(r.bottom));
-        s.cards[s.card_count++] = r;
-        return r;
-    };
-    auto card_in = [&](const RECT& r) {
-        return RECT{r.left + card_pad, r.top + card_pad, r.right - card_pad, r.bottom - card_pad};
-    };
-
-    // --- magnification ---
-    {
-        const RECT in = card_in(next_card(kZoom));
-        const int iw = in.right - in.left;
-        int cy = in.top;
-        const int value_w = scaled(96, dpi);
-        place(s.zoom_caption, in.left, cy, std::max(scaled(60, dpi), iw - value_w - gap), field_h);
-        place(s.zoom_value, in.right - value_w, cy, value_w, field_h);
-        cy += field_h;
-        place(s.slider, in.left, cy, iw, slider_h);
-        cy += slider_h + gap;
-        const int preset_gap = scaled(8, dpi);
-        const int preset_w = (iw - preset_gap * (kPresetCount - 1)) / kPresetCount;
-        for (int i = 0; i < kPresetCount; ++i) {
-            place(s.preset[i], in.left + i * (preset_w + preset_gap), cy, preset_w, preset_h);
-        }
-        // The editable factor under each button, centred on it: the button jumps
-        // to the preset, the field says what the preset is.
-        cy += preset_h + gap;
-        const int preset_edit_w = scaled(76, dpi);
-        for (int i = 0; i < kPresetCount; ++i) {
-            const int x = in.left + i * (preset_w + preset_gap) + (preset_w - preset_edit_w) / 2;
-            place(s.preset_edit[i], x, cy, preset_edit_w, field_h);
-        }
-    }
-
-    // --- selection shape ---
-    {
-        const RECT in = card_in(next_card(kShape));
-        const int iw = in.right - in.left;
-        place(s.shape_caption, in.left, in.top, iw, title_h);
-        const int seg_gap = scaled(8, dpi);
-        const int seg_w = (iw - seg_gap * 3) / 4;
-        const int seg_y = in.top + title_h;
-        for (int i = 0; i < 4; ++i) {
-            place(s.shape[i], in.left + i * (seg_w + seg_gap), seg_y, seg_w, seg_h);
-        }
-
-        // The kept regions sit under the shapes: four numbered buttons to switch
-        // between them, and one button that stores the region now in force into
-        // whichever of the four is lit.
-        const int slot_y = seg_y + seg_h + gap;
-        const int save_w = scaled(104, dpi);
-        const int slot_gap = scaled(8, dpi);
-        const int slot_w = (iw - save_w - gap - slot_gap * (kSelectionSlotCount - 1)) /
-                           kSelectionSlotCount;
-        for (int i = 0; i < kSelectionSlotCount; ++i) {
-            place(s.slot[i], in.left + i * (slot_w + slot_gap), slot_y, slot_w, row);
-        }
-        place(s.save_selection, in.right - save_w, slot_y, save_w, row);
-
-        const int corner_y = slot_y + row + gap;
-        const int clabel_w = scaled(48, dpi);
-        const int cval_w = scaled(44, dpi);
-        place(s.corner_caption, in.left, corner_y, clabel_w, slider_h);
-        place(s.corner_slider, in.left + clabel_w + gap, corner_y,
-              std::max(scaled(60, dpi), iw - clabel_w - cval_w - 2 * gap), slider_h);
-        place(s.corner_value, in.right - cval_w, corner_y, cval_w, slider_h);
-    }
-
-    // --- output window: dimensions + apply, size slider, fit + aspect, opacity ---
-    {
-        const RECT in = card_in(next_card(kOutput));
-        const int iw = in.right - in.left;
-        int cy = in.top;
-        place(s.out_caption, in.left, cy, iw, title_h);
-        cy += title_h;
-        const int lw = scaled(42, dpi);
-        const int fw = scaled(56, dpi);
-        const int field_gap = scaled(6, dpi);
-        int cx = in.left;
-        place(s.out_w_label, cx, cy, lw, row);
-        cx += lw;
-        place(s.out_w, cx, cy, fw, row);
-        cx += fw + field_gap;
-        place(s.out_h_label, cx, cy, lw, row);
-        cx += lw;
-        place(s.out_h, cx, cy, fw, row);
-        cx += fw + field_gap;
-        place(s.out_apply, cx, cy, std::max<int>(scaled(54, dpi), static_cast<int>(in.right) - cx),
-              row);
-        cy += row + gap;
-        place(s.out_size_slider, in.left, cy, iw, slider_h);
-        cy += slider_h + gap;
-        const int fit_w = (iw - gap) / 2;
-        place(s.out_fit, in.left, cy, fit_w, row);
-        place(s.out_keep, in.left + fit_w + gap, cy, iw - fit_w - gap, row);
-        cy += row + gap;
-        const int olabel_w = scaled(56, dpi);
-        const int oval_w = scaled(44, dpi);
-        place(s.opacity_caption, in.left, cy, olabel_w, slider_h);
-        place(s.opacity_slider, in.left + olabel_w + gap, cy,
-              std::max(scaled(60, dpi), iw - olabel_w - oval_w - 2 * gap), slider_h);
-        place(s.opacity_value, in.right - oval_w, cy, oval_w, slider_h);
-    }
-
-    // --- interaction ---
-    {
-        const RECT in = card_in(next_card(kAct));
-        const int iw = in.right - in.left;
-        int cy = in.top;
-        place(s.act_caption, in.left, cy, iw, title_h);
-        cy += title_h;
-        const int pt_w = scaled(148, dpi);
-        place(s.pass_through, in.left, cy, pt_w, row);
-        place(s.strict, in.left + pt_w + gap, cy, std::max(scaled(60, dpi), iw - pt_w - gap), row);
-        cy += row + gap;
-        const int half_w = (iw - gap) / 2;
-        place(s.follow_cursor, in.left, cy, half_w, row);
-        place(s.floating_lens, in.left + half_w + gap, cy, iw - half_w - gap, row);
-        cy += row + gap;
-        const int label_w = scaled(58, dpi);
-        const int wheel_w = (iw-label_w-3*gap)/3;
-        place(s.wheel_caption, in.left, cy, label_w, row);
-        for (int i = 0; i < 3; ++i)
-            place(s.wheel_btn[i], in.left+label_w+gap+i*(wheel_w+gap), cy, wheel_w, row);
-        cy += row + gap;
-        const int dwell_chk_w = scaled(112, dpi);
-        const int dwell_w = scaled(64, dpi);
-        place(s.dwell_check, in.left, cy, dwell_chk_w, row);
-        place(s.dwell_ms, in.left + dwell_chk_w + gap, cy, dwell_w, row);
-        place(s.dwell_unit, in.left + dwell_chk_w + dwell_w + 2 * gap, cy,
-              std::max(scaled(36, dpi), iw - dwell_chk_w - dwell_w - 2 * gap), row);
-    }
-
-    // --- rendering ---
-    {
-        const RECT in = card_in(next_card(kRnd));
-        const int iw = in.right - in.left;
-        int cy = in.top;
-        place(s.rnd_caption, in.left, cy, iw, title_h);
-        cy += title_h;
-        const int rlabel_w = scaled(44, dpi);
-        const int seg_x = in.left + rlabel_w + scaled(6, dpi);
-        const int seg_iw = std::max<int>(scaled(120, dpi), static_cast<int>(in.right) - seg_x);
-        const int fgap = scaled(5, dpi);
-
-        place(s.filter_caption, in.left, cy, rlabel_w, row);
-        const int fw4 = (seg_iw - 3 * fgap) / 4;
-        for (int i = 0; i < 4; ++i) {
-            place(s.filter[i], seg_x + i * (fw4 + fgap), cy, fw4, row);
-        }
-        cy += row + gap;
-
-        place(s.fps_caption, in.left, cy, rlabel_w, row);
-        for (int i = 0; i < 4; ++i) {
-            place(s.fps_btn[i], seg_x + i * (fw4 + fgap), cy, fw4, row);
-        }
-        cy += row + gap;
-
-        place(s.cfilter_caption, in.left, cy, rlabel_w, row);
-        const int fw3 = (seg_iw - 2 * fgap) / 3;
-        for (int i = 0; i < 3; ++i) {
-            place(s.cfilter_btn[i], seg_x + i * (fw3 + fgap), cy, fw3, row);
-        }
-        cy += row + gap;
-
-        place(s.exclude, in.left, cy, iw, row);
-        cy += row + gap;
-        place(s.border, in.left, cy, iw, row);
-        cy += row + gap;
-        const int half_w = (iw - gap) / 2;
-        place(s.show_cursor, in.left, cy, half_w, row);
-        place(s.scale_cursor, in.left + half_w + gap, cy, iw - half_w - gap, row);
-        cy += row + gap;
-        place(s.show_crosshair, in.left, cy, half_w, row);
-    }
-
-    // --- startup ---
-    {
-        const RECT in = card_in(next_card(kStartup));
-        const int iw = in.right - in.left;
-        int cy = in.top;
-        place(s.startup_caption, in.left, cy, iw, title_h);
-        cy += title_h;
-        const int left_w = (iw - gap) * 46 / 100;
-        place(s.launch_startup, in.left, cy, left_w, row);
-        place(s.start_pass_through, in.left + left_w + gap, cy, iw - left_w - gap, row);
-        cy += row + gap;
-        place(s.start_minimized, in.left, cy, iw, row);
-    }
-
-    // --- the chords, split across two cards --------------------------------
-    {
-        const RECT in = card_in(next_card(kHk1));
-        place(s.hk_caption, in.left, in.top, in.right - in.left, title_h);
-        const int first = in.top + title_h;
-        for (int i = 0; i < hk1_rows; ++i) {
-            const auto idx = static_cast<std::size_t>(kHk1Order[i]);
-            const int y = first + i * hk_row;
-            place(s.hk_label[idx], in.left, y, label_w, hk_row);
-            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, hk_row);
-        }
-    }
-    {
-        const RECT in = card_in(next_card(kHk2));
-        place(s.hk_caption2, in.left, in.top, in.right - in.left, title_h);
-        const int first = in.top + title_h;
-        for (int i = 0; i < hk2_rows; ++i) {
-            const auto idx = static_cast<std::size_t>(kHk2Order[i]);
-            const int y = first + i * hk_row;
-            place(s.hk_label[idx], in.left, y, label_w, hk_row);
-            place(s.hk_edit[idx], in.left + label_w + gap, y, chord_w, hk_row);
-        }
-    }
-
-    s.content_height = body_bottom;
-
-    // --- footer, spanning every column ---
-    //
-    // Pinned to the bottom edge when the window is taller than the cards need,
-    // so a stretched window keeps its status line and buttons where they are
-    // expected instead of leaving them stranded in the middle.
-    {
-        int top = s.content_height;
-        if (client_h > 0) top = std::max(top, client_h - footer_h);
-        int cy = top + gap;
-        place(s.status_text, dx + pad, cy, width - 2 * pad, status_h);
-        cy += status_h + scaled(8, dpi);
-        const int button_w = scaled(116, dpi);
-        const int primary_w = scaled(144, dpi);
-        const int tool_w = scaled(106, dpi);
-        int lx = dx + pad;
-        place(s.pick, lx, cy, button_w, button_h);
-        lx += button_w + gap;
-        place(s.startstop, lx, cy, primary_w, button_h);
-        lx += primary_w + gap;
-        place(s.freeze_btn, lx, cy, tool_w, button_h);
-        lx += tool_w + gap;
-        place(s.copy_btn, lx, cy, tool_w, button_h);
-        place(s.quit, dx + width - pad - button_w, cy, button_w, button_h);
-        place(s.save, dx + width - pad - 2 * button_w - gap, cy, button_w, button_h);
-    }
-
-    // Both axes scroll cleanly when the window is smaller than the natural
-    // 3-column canvas (e.g. narrow work areas or 150%/200% DPI scaling), so
-    // WM_GETMINMAXINFO enforces a usable single-column / header+footer floor
-    // rather than forbidding a size that fits on screen.
-    const int min_client_w =
-        std::min(natural, std::max(scaled(420, dpi), col_min + 2 * pad));
-    const int min_client_h =
-        std::min(natural_h, std::max(scaled(360, dpi), header_h + footer_h + scaled(80, dpi)));
-    RECT minimum{0, 0, min_client_w, min_client_h};
-    AdjustWindowRectEx(&minimum, static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_STYLE)), FALSE,
-                       static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_EXSTYLE)));
-    s.min_track_w = std::min(work_w, static_cast<int>(minimum.right - minimum.left));
-    s.min_track_h = std::min(work_h, static_cast<int>(minimum.bottom - minimum.top));
-
-    if (resize_window && !sized_once_) {
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &monitor))
+        work = monitor.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int work_w = work.right-work.left, work_h = work.bottom-work.top;
+    const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_STYLE));
+    const DWORD ex = static_cast<DWORD>(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE));
+    RECT frame{0,0,0,0};
+    AdjustWindowRectEx(&frame, style & ~(WS_HSCROLL|WS_VSCROLL), FALSE, ex);
+    const int frame_w = frame.right-frame.left, frame_h = frame.bottom-frame.top;
+    s.min_track_w = std::min(work_w, px(420)+frame_w);
+    s.min_track_h = std::min(work_h, px(340)+frame_h);
+    if (resize_window) {
+        const bool first = !sized_once_;
         sized_once_ = true;
-        const int max_w = std::max(scaled(440, dpi), work_w - scaled(20, dpi));
-        const int max_h = std::max(scaled(400, dpi), work_h - scaled(40, dpi));
-
-        // The full natural size, footer included, clamped strictly within the
-        // work area so narrow screens and high DPI (150%/200%) open inside the
-        // desktop with scrollbars available rather than overflowing off-screen.
-        RECT frame{0, 0, std::min(width, max_w), std::min(natural_h, max_h)};
-        AdjustWindowRectEx(&frame, static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_STYLE)), FALSE,
-                           static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_EXSTYLE)));
-        const int w = std::min(work_w, static_cast<int>(frame.right - frame.left));
-        const int h = std::min(work_h, static_cast<int>(frame.bottom - frame.top));
-        const int x = work.left + (work_w - w) / 2;
-        const int y = work.top + (work_h - h) / 2;
-        SetWindowPos(hwnd_, nullptr, std::max(static_cast<int>(work.left), x),
-                     std::max(static_cast<int>(work.top), y), w, h,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+        RECT current{};
+        GetWindowRect(hwnd_, &current);
+        // Reserve one vertical scrollbar's width up front: opening a long
+        // drawer must not also introduce a horizontal scrollbar on a wide screen.
+        const int w = first ? std::min(work_w-40, natural+frame_w+
+            GetSystemMetricsForDpi(SM_CXVSCROLL,dpi)) : current.right-current.left;
+        const int h = std::min(natural_h+frame_h, std::max(1,work_h-40));
+        const int x = std::clamp<int>(first ? work.left+(work_w-w)/2 : current.left,
+                                static_cast<int>(work.left), std::max<int>(work.left,work.right-w));
+        const int y = std::clamp<int>(first ? work.top+(work_h-h)/2 : current.top,
+                                static_cast<int>(work.top), std::max<int>(work.top,work.bottom-20-h));
+        SetWindowPos(hwnd_, nullptr, x,y,w,h, SWP_NOZORDER|SWP_NOACTIVATE);
+        s.laying_out = false;
+        GetClientRect(hwnd_, &live);
+        layout_controls(live.right,live.bottom,false);
+        return;
+    }
+    const int width = std::max(natural,client_w);
+    const int col_w = (width-2*pad-cg)/2;
+    s.content_width = width;
+    s.content_height = natural_h;
+    s.scroll_x = std::clamp(s.scroll_x,0,std::max(0,natural-client_w));
+    s.scroll_y = std::clamp(s.scroll_y,0,std::max(0,natural_h-client_h));
+    const int dx = -s.scroll_x, dy = -s.scroll_y;
+    s.fields.clear();
+    s.rails.clear();
+    s.card_count = 0;
+    auto place = [&](HWND h, int x, int y, int w, int height) {
+        if (!h) return;
+        wchar_t cls[16]{};
+        GetClassNameW(h,cls,16);
+        if (_wcsicmp(cls,L"EDIT")==0) {
+            s.fields.push_back({h,{x,y,x+w,y+height}});
+            const auto font = reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0));
+            HDC field_dc=GetDC(h);
+            const auto old=SelectObject(field_dc,font);
+            TEXTMETRICW tm{};
+            GetTextMetricsW(field_dc,&tm);
+            SelectObject(field_dc,old);
+            ReleaseDC(h,field_dc);
+            const int text_h=std::min(height-px(4),static_cast<int>(tm.tmHeight)+px(2));
+            MoveWindow(h,x+px(8),y+(height-text_h)/2,std::max(1,w-px(16)),text_h,TRUE);
+            SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
+        } else MoveWindow(h,x,y,std::max(1,w),std::max(1,height),TRUE);
+    };
+    auto segments = [&](HWND* buttons, int count, int x, int y, int w, int height) {
+        const int inset=px(2), step_gap=px(2);
+        s.rails.push_back({x,y,x+w,y+height});
+        const int cell=(w-2*inset-(count-1)*step_gap)/count;
+        for (int i=0;i<count;++i) {
+            SetPropW(buttons[i],L"MagRailFirst",i==0?reinterpret_cast<HANDLE>(1):nullptr);
+            SetPropW(buttons[i],L"MagRailLast",i==count-1?reinterpret_cast<HANDLE>(1):nullptr);
+            place(buttons[i],x+inset+i*(cell+step_gap),y+inset,cell,height-2*inset);
+        }
+    };
+    auto card = [&](int column, int y, int height) {
+        const int x=dx+pad+column*(col_w+cg);
+        s.cards[s.card_count++]={x,y,x+col_w,y+height};
+        return RECT{x+cp,y+cp,x+col_w-cp,y+height-cp};
+    };
+    s.header={dx,dy,dx+width,dy+header_h};
+    const int lang_w=px(144), restore_w=px(136);
+    const int right=dx+width-pad;
+    place(s.title,dx+pad,dy,right-lang_w-restore_w-3*gap-dx-pad,header_h-1);
+    place(s.restore,right-lang_w-gap-restore_w,dy+px(11),restore_w,px(30));
+    segments(s.lang,2,right-lang_w,dy+px(11),lang_w,px(30));
+    int y=dy+header_h+gap;
+    {
+        const RECT in=card(0,y,h_zoom);
+        const int iw=in.right-in.left;
+        int cy=in.top;
+        place(s.zoom_caption,in.left,cy,iw-px(106)-gap,field_h);
+        place(s.zoom_value,in.right-px(106),cy,px(106),field_h);
+        cy+=field_h;
+        place(s.slider,in.left,cy,iw,slider_h);
+        cy+=slider_h+gap;
+        segments(s.preset,4,in.left,cy,iw,segment_h);
+        cy+=segment_h;
+        place(s.preset_caption,in.left,cy,iw,px(18));
+        cy+=px(18);
+        const int cell=(iw-3*gap)/4;
+        for(int i=0;i<4;++i) place(s.preset_edit[i],in.left+i*(cell+gap),cy,cell,field_h);
+    }
+    {
+        const RECT in=card(0,y+h_zoom+gap,h_shape);
+        const int iw=in.right-in.left;
+        int cy=in.top;
+        place(s.shape_caption,in.left,cy,iw,title_h); cy+=title_h;
+        segments(s.shape,4,in.left,cy,iw,segment_h); cy+=segment_h+gap;
+        const int save_w=px(104);
+        segments(s.slot,4,in.left,cy,iw-save_w-gap,row);
+        place(s.save_selection,in.right-save_w,cy,save_w,row); cy+=row+gap;
+        place(s.corner_caption,in.left,cy,px(50),slider_h);
+        place(s.corner_slider,in.left+px(50)+gap,cy,iw-px(94)-2*gap,slider_h);
+        place(s.corner_value,in.right-px(44),cy,px(44),slider_h);
+    }
+    {
+        const RECT in=card(1,y,h_output);
+        const int iw=in.right-in.left;
+        int cy=in.top;
+        place(s.out_caption,in.left,cy,iw,title_h); cy+=title_h;
+        int x=in.left;
+        place(s.out_w_label,x,cy,px(40),row); x+=px(40);
+        place(s.out_w,x,cy,px(60),row); x+=px(60)+gap;
+        place(s.out_h_label,x,cy,px(44),row); x+=px(44);
+        place(s.out_h,x,cy,px(60),row); x+=px(60)+gap;
+        place(s.out_apply,x,cy,in.right-x,row); cy+=row+gap;
+        place(s.out_size_slider,in.left,cy,iw,slider_h); cy+=slider_h+gap;
+        const int half=(iw-gap)/2;
+        place(s.out_fit,in.left,cy,half,row);
+        place(s.out_keep,in.left+half+gap,cy,half,row); cy+=row+gap;
+        place(s.opacity_caption,in.left,cy,px(64),slider_h);
+        place(s.opacity_slider,in.left+px(64)+gap,cy,iw-px(108)-2*gap,slider_h);
+        place(s.opacity_value,in.right-px(44),cy,px(44),slider_h);
+    }
+    {
+        const RECT in=card(1,y+h_output+gap,h_act);
+        const int iw=in.right-in.left;
+        int cy=in.top;
+        place(s.act_caption,in.left,cy,iw,title_h); cy+=title_h;
+        place(s.pass_through,in.left,cy,iw,row); cy+=row+gap;
+        const int half=(iw-gap)/2;
+        place(s.follow_cursor,in.left,cy,half,row);
+        place(s.floating_lens,in.left+half+gap,cy,half,row); cy+=row+gap;
+        place(s.wheel_caption,in.left,cy,px(64),row);
+        segments(s.wheel_btn,3,in.left+px(64)+gap,cy,iw-px(64)-gap,row); cy+=row+gap;
+        place(s.dwell_check,in.left,cy,px(124),row);
+        place(s.dwell_ms,in.left+px(124)+gap,cy,px(66),row);
+        place(s.dwell_unit,in.left+px(190)+2*gap,cy,iw-px(190)-2*gap,row);
+    }
+    y+=common_h+gap;
+    place(s.advanced_toggle,dx+pad,y,width-2*pad,drawer_h); y+=drawer_h+gap;
+    if(s.advanced_open) {
+        const RECT in=card(0,y,h_render);
+        const int iw=in.right-in.left, lx=px(46);
+        int cy=in.top;
+        place(s.rnd_caption,in.left,cy,iw,title_h); cy+=title_h;
+        for(auto pair : {std::pair<HWND,HWND*>{s.filter_caption,s.filter},
+                        {s.fps_caption,s.fps_btn},{s.cfilter_caption,s.cfilter_btn},
+                        {s.theme_caption,s.theme_btn}}) {
+            const int count=pair.first==s.cfilter_caption ? 3 : 4;
+            place(pair.first,in.left,cy,lx,row);
+            segments(pair.second,count,in.left+lx+gap,cy,iw-lx-gap,row); cy+=row+gap;
+        }
+        place(s.exclude,in.left,cy,iw,row); cy+=row+gap;
+        place(s.border,in.left,cy,iw,row); cy+=row+gap;
+        const int half=(iw-gap)/2;
+        place(s.show_cursor,in.left,cy,half,row);
+        place(s.scale_cursor,in.left+half+gap,cy,half,row); cy+=row+gap;
+        place(s.show_crosshair,in.left,cy,iw,row);
+        const RECT st=card(1,y,h_start);
+        cy=st.top;
+        place(s.startup_caption,st.left,cy,iw,title_h); cy+=title_h;
+        for(HWND h : {s.launch_startup,s.start_pass_through,s.start_minimized,s.strict}) {
+            place(h,st.left,cy,iw,row); cy+=row+gap;
+        }
+        y+=std::max(h_render,h_start)+gap;
+    }
+    place(s.hotkeys_toggle,dx+pad,y,width-2*pad,drawer_h); y+=drawer_h+gap;
+    if(s.hotkeys_open) {
+        place(s.hotkeys_hint,dx+pad,y,width-2*pad,px(24)); y+=px(24);
+        for(int column=0;column<2;++column) {
+            const RECT in=card(column,y,h_hotkeys);
+            place(column==0?s.hk_caption:s.hk_caption2,in.left,in.top,in.right-in.left,title_h);
+            for(int i=0;i<12;++i) {
+                const auto index=static_cast<std::size_t>(column==0?kHk1Order[i]:kHk2Order[i]);
+                place(s.hk_label[index],in.left,in.top+title_h+i*hk_row,label_w,hk_row-px(3));
+                place(s.hk_edit[index],in.left+label_w+gap,in.top+title_h+i*hk_row,
+                      in.right-in.left-label_w-gap,hk_row-px(3));
+            }
+        }
+        y+=h_hotkeys+gap;
+    }
+    y=std::max(y,client_h-footer_h);
+    place(s.status_text,dx+pad,y+gap,width-2*pad,status_h);
+    y+=gap+status_h+gap;
+    const int widths[]={106,128,72,80,104,60};
+    const HWND actions[]={s.pick,s.startstop,s.freeze_btn,s.copy_btn,s.save,s.quit};
+    int x=dx+pad;
+    for(int i=0;i<6;++i) {
+        place(actions[i],x,y,px(widths[i]),button_h);
+        x+=px(widths[i])+gap;
     }
 
     // The scrollbars mirror the scroll math above. Avoid calling SetScrollInfo
@@ -1716,6 +1518,10 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         }
         ShowScrollBar(hwnd_, SB_HORZ, need_h);
     }
+    s.laying_out = false;
+    GetClientRect(hwnd_, &live);
+    if (live.right!=client_w || live.bottom!=client_h)
+        layout_controls(live.right,live.bottom,false);
 }
 
 // ===========================================================================
@@ -1755,7 +1561,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                     th.page_top, th.page_bottom, 90.0f);
                 g.FillRectangle(&page, 0, 0, w, h);
 
-                SolidBrush header_brush(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+                SolidBrush header_brush(th.card);
                 // Scrolled, the header's top can sit above the client; clamp
                 // the band to what is actually visible.
                 const int header_top = std::max<LONG>(0, s.header.top);
@@ -1774,12 +1580,25 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                         static_cast<float>(c.left), static_cast<float>(c.top),
                         static_cast<float>(c.right - c.left),
                         static_cast<float>(c.bottom - c.top));
-                    ui::drop_shadow(g, card, 14.0f, 7.0f, 58);
                     fill_round(g, card, 14.0f, th.card);
                     stroke_round(g,
                                  Gdiplus::RectF(card.X + 0.5f, card.Y + 0.5f, card.Width - 1.0f,
                                                 card.Height - 1.0f),
                                  14.0f, th.card_edge, 1.0f);
+                }
+                for (const RECT& r : s.rails) {
+                    fill_round(g, {static_cast<float>(r.left),static_cast<float>(r.top),
+                        static_cast<float>(r.right-r.left),static_cast<float>(r.bottom-r.top)},
+                        (r.bottom-r.top)*0.5f, th.field);
+                }
+                for (const auto& field : s.fields) {
+                    if (!(GetWindowLongPtrW(field.edit,GWL_STYLE)&WS_VISIBLE)) continue;
+                    const RECT& r=field.rect;
+                    const Gdiplus::RectF box{r.left+0.5f,r.top+0.5f,
+                        r.right-r.left-1.0f,r.bottom-r.top-1.0f};
+                    fill_round(g,box,7.0f,th.field);
+                    stroke_round(g,box,7.0f,GetFocus()==field.edit ? th.accent :
+                                 s.hover==field.edit ? th.text_muted : th.field_edge,1.0f);
                 }
             }
 
@@ -1813,49 +1632,61 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                     checked = static_cast<int>(cfg_.overlay_wheel_zoom) == id-kIdWheelFirst;
                 } else if (id >= kIdColorFilterFirst && id < kIdColorFilterFirst + 3) {
                     checked = cfg_.color_filter == kColorFilterOrder[id - kIdColorFilterFirst];
+                } else if (id >= kIdThemeFirst && id < kIdThemeFirst+4) {
+                    checked = static_cast<int>(cfg_.ui_theme)==id-kIdThemeFirst;
                 } else if (id >= kIdLangFirst && id < kIdLangFirst + 2) {
                     checked = (id == kIdLangFirst && cfg_.language == Language::Chinese) ||
                               (id == kIdLangFirst + 1 && cfg_.language == Language::English);
                 }
             }
+            RECT surface{};
+            GetWindowRect(control,&surface);
+            MapWindowPoints(nullptr,hwnd,reinterpret_cast<POINT*>(&surface),2);
             paint_button(dis, kind, checked, s.hover == control,
-                         backdrop_under(hwnd, s.cards, s.card_count, s.header, dis->rcItem));
+                         backdrop_under(hwnd, s.cards, s.card_count, s.header, surface));
             return TRUE;
         }
 
         case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN: {
-            HDC dc = reinterpret_cast<HDC>(wparam);
-            const HWND control = reinterpret_cast<HWND>(lparam);
-            SetBkMode(dc, TRANSPARENT);
-
-            const bool muted = control == s.zoom_caption || control == s.shape_caption ||
-                               control == s.out_caption || control == s.hk_caption ||
-                               control == s.hk_caption2 ||
-                               control == s.act_caption || control == s.rnd_caption ||
-                               control == s.startup_caption ||
-                               control == s.filter_caption || control == s.fps_caption ||
-                               control == s.cfilter_caption || control == s.wheel_caption || control == s.corner_caption ||
-                               control == s.corner_value || control == s.opacity_caption ||
-                               control == s.opacity_value || control == s.dwell_unit;
-            COLORREF colour = muted ? RGB(0x68, 0x71, 0x82) : RGB(0x1B, 0x20, 0x2B);
-            SetTextColor(dc, colour);
-
-            static HBRUSH card = nullptr;
-            if (!card) card = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-            return reinterpret_cast<LRESULT>(card);
-        }
+        case WM_CTLCOLORBTN:
         case WM_CTLCOLOREDIT: {
             HDC dc = reinterpret_cast<HDC>(wparam);
-            SetBkMode(dc, OPAQUE);
-            SetBkColor(dc, RGB(0xFF, 0xFF, 0xFF));
-            // The factor box carries the accent the read-out it replaced had.
-            SetTextColor(dc, reinterpret_cast<HWND>(lparam) == s.zoom_value
-                                 ? RGB(0x2A, 0x5C, 0xC4)
-                                 : RGB(0x1B, 0x20, 0x2B));
-            static HBRUSH field = nullptr;
-            if (!field) field = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF));
-            return reinterpret_cast<LRESULT>(field);
+            const HWND control = reinterpret_cast<HWND>(lparam);
+            const Theme& th=theme();
+            wchar_t cls[16]{};
+            GetClassNameW(control,cls,16);
+            if (_wcsicmp(cls,L"EDIT")==0) {
+                SetBkMode(dc,OPAQUE);
+                SetBkColor(dc,colour_ref(th.field));
+                SetTextColor(dc,colour_ref(IsWindowEnabled(control)?th.text:th.text_disabled));
+                return reinterpret_cast<LRESULT>(s.field_brush);
+            }
+            const bool muted=control==s.preset_caption || control==s.hotkeys_hint ||
+                control==s.filter_caption || control==s.fps_caption || control==s.cfilter_caption ||
+                control==s.theme_caption || control==s.wheel_caption || control==s.corner_caption ||
+                control==s.corner_value || control==s.opacity_caption || control==s.opacity_value ||
+                control==s.dwell_unit || control==s.status_text;
+            SetTextColor(dc,colour_ref(muted?th.text_muted:th.text));
+            SetBkMode(dc,OPAQUE);
+            const bool page=control==s.status_text || control==s.hotkeys_hint;
+            SetBkColor(dc,colour_ref(page?th.page_top:th.card));
+            return reinterpret_cast<LRESULT>(page?s.page_brush:s.card_brush);
+        }
+
+        case WM_SETTINGCHANGE:
+            if (cfg_.ui_theme==UiTheme::System &&
+                (!lparam || std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),L"ImmersiveColorSet")==0))
+                apply_theme();
+            break;
+        case WM_NOTIFY: {
+            auto* notification=reinterpret_cast<NMHDR*>(lparam);
+            if(notification && notification->hwndFrom==s.tooltip && notification->code==TTN_GETDISPINFOW) {
+                auto* info=reinterpret_cast<NMTTDISPINFOW*>(lparam);
+                s.tooltip_buffer=tooltip_text(reinterpret_cast<HWND>(info->hdr.idFrom));
+                info->lpszText=s.tooltip_buffer.data();
+                return 0;
+            }
+            break;
         }
 
         case kMsgSliderMoved: {
@@ -2136,12 +1967,26 @@ void ControlWindow::apply_size_slider(Px width) {
 void ControlWindow::on_command(int control_id, int notify_code) {
     auto& s = *impl_;
 
+    if (control_id==kIdToggleAdvanced || control_id==kIdToggleHotkeys) {
+        toggle_drawer(control_id==kIdToggleHotkeys);
+        return;
+    }
+    // A collapsed child cannot execute a queued/synthetic click after hiding.
+    const HWND source=GetDlgItem(hwnd_,control_id);
+    if (source && !(GetWindowLongPtrW(source,GWL_STYLE)&WS_VISIBLE) &&
+        (notify_code==BN_CLICKED || notify_code==EN_SETFOCUS)) return;
+    if (control_id>=kIdThemeFirst && control_id<kIdThemeFirst+4) {
+        cfg_.ui_theme=static_cast<UiTheme>(control_id-kIdThemeFirst);
+        apply_theme();
+        if(callbacks_.on_ui_theme_changed) callbacks_.on_ui_theme_changed(cfg_.ui_theme);
+        return;
+    }
+
     // An owner-drawn checkbox does not toggle itself, so the state lives here
     // and is flipped on the click before the callback runs.
     auto toggle_check = [&](int id, HWND control, const std::function<void(bool)>& fn) {
-        if (!fn) return;
         const bool now = !s.check_of(id);
-        fn(now);
+        if (fn) fn(now);
         s.checks[id] = now;
         button_set_checked(control, now);
     };
@@ -2378,6 +2223,7 @@ void ControlWindow::on_command(int control_id, int notify_code) {
 // ===========================================================================
 
 void ControlWindow::begin_chord_capture(HWND edit) {
+    if (!(GetWindowLongPtrW(edit,GWL_STYLE)&WS_VISIBLE)) return;
     auto& s = *impl_;
     int index = -1;
     for (std::size_t i = 0; i < kHotkeyCount; ++i) {
@@ -2638,6 +2484,104 @@ void ControlWindow::commit_factor_edit(bool rewrite) {
     }
 }
 
+void ControlWindow::apply_theme() {
+    auto& s=*impl_;
+    UiTheme effective=cfg_.ui_theme;
+    if(effective==UiTheme::System) {
+        DWORD light=1,size=sizeof(light);
+        if(RegGetValueW(HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+            L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size)!=ERROR_SUCCESS) light=1;
+        effective=light?UiTheme::SwissLight:UiTheme::FluentDark;
+    }
+    ui::set_theme(effective);
+    const auto& th=theme();
+    for(HBRUSH* brush : {&s.card_brush,&s.field_brush,&s.page_brush}) {
+        if(*brush) DeleteObject(*brush);
+        *brush=nullptr;
+    }
+    s.card_brush=CreateSolidBrush(colour_ref(th.card));
+    s.field_brush=CreateSolidBrush(colour_ref(th.field));
+    s.page_brush=CreateSolidBrush(colour_ref(th.page_top));
+    const BOOL dark=th.dark?TRUE:FALSE;
+    // Attribute 20 is DWMWA_USE_IMMERSIVE_DARK_MODE on supported Windows 10/11.
+    // Failure on older systems leaves a readable OS title bar without failing UI.
+    DwmSetWindowAttribute(hwnd_,20,&dark,sizeof(dark));
+    if(s.tooltip) {
+        SendMessageW(s.tooltip,TTM_SETTIPBKCOLOR,colour_ref(th.card),0);
+        SendMessageW(s.tooltip,TTM_SETTIPTEXTCOLOR,colour_ref(th.text),0);
+    }
+    RedrawWindow(hwnd_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_FRAME);
+}
+
+void ControlWindow::refresh_drawer_labels() {
+    auto& s=*impl_;
+    wchar_t rate[32]{};
+    if(cfg_.target_fps==kTargetFpsAuto) std::swprintf(rate,32,L"%ls",tr(Str::FpsFollowScreen));
+    else std::swprintf(rate,32,L"%dfps",cfg_.target_fps);
+    const Str filters[]={Str::FilterAuto,Str::FilterPoint,Str::FilterBilinear,Str::FilterBicubic};
+    const Str colors[]={Str::ColorNormal,Str::ColorInvert,Str::ColorHighContrast};
+    std::wstring advanced=s.advanced_open?L"▾ ":L"▸ ";
+    advanced+=tr(Str::AdvancedDrawer);
+    advanced+=L"\t";
+    advanced+=tr(filters[static_cast<unsigned>(cfg_.scale_filter)<4?static_cast<unsigned>(cfg_.scale_filter):0]);
+    advanced+=L" · "; advanced+=rate; advanced+=L" · ";
+    advanced+=tr(colors[static_cast<unsigned>(cfg_.color_filter)<3?static_cast<unsigned>(cfg_.color_filter):0]);
+    set_text(s.advanced_toggle,advanced.c_str());
+    std::wstring hotkeys=s.hotkeys_open?L"▾ ":L"▸ ";
+    hotkeys+=tr(Str::HotkeysDrawer); hotkeys+=L"\t"; hotkeys+=tr(Str::HotkeysShortHint);
+    set_text(s.hotkeys_toggle,hotkeys.c_str());
+}
+
+void ControlWindow::toggle_drawer(bool hotkeys) {
+    auto& s=*impl_;
+    bool& open=hotkeys?s.hotkeys_open:s.advanced_open;
+    const auto& controls=hotkeys?s.hotkey_controls:s.advanced_controls;
+    const HWND toggle=hotkeys?s.hotkeys_toggle:s.advanced_toggle;
+    if(open) {
+        cancel_chord_capture();
+        for(HWND h:controls) if(GetFocus()==h) { SetFocus(toggle); break; }
+    }
+    const bool visible=IsWindowVisible(hwnd_)!=FALSE;
+    SendMessageW(hwnd_,WM_SETREDRAW,FALSE,0);
+    open=!open;
+    for(HWND h:controls) ShowWindow(h,open?SW_SHOW:SW_HIDE);
+    refresh_drawer_labels();
+    refresh_tooltips();
+    layout_controls(0,0,true);
+    SendMessageW(hwnd_,WM_SETREDRAW,TRUE,0);
+    // WM_SETREDRAW TRUE adds WS_VISIBLE; preserve a caller's hidden settings.
+    if(!visible) ShowWindow(hwnd_,SW_HIDE);
+    RedrawWindow(hwnd_,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_FRAME);
+}
+
+std::wstring ControlWindow::tooltip_text(HWND control) const {
+    const int id=GetDlgCtrlID(control);
+    if(id==kIdFollowCursor) return tr(Str::TipFollowCursor);
+    if(id==kIdFloatingLens) return tr(Str::TipFloatingLens);
+    if(id>=kIdWheelFirst && id<kIdWheelFirst+3) return tr(Str::TipWheelZoom);
+    if(id==kIdEdgeDwellEnable || id==kIdEdgeDwellMs) return tr(Str::TipEdgeDwell);
+    wchar_t text[512]{};
+    if(id>=kIdSelectionSlotFirst && id<kIdSelectionSlotFirst+4) {
+        const auto& slot=cfg_.selection_slots[id-kIdSelectionSlotFirst];
+        std::swprintf(text,512,tr(Str::TipSlotFormat),id-kIdSelectionSlotFirst+1,
+            width_of(slot.bounds_px),height_of(slot.bounds_px),slot.bounds_px.left,
+            slot.bounds_px.top,tr(shape_label(slot.shape)));
+    } else if(id>=kIdPresetEditFirst && id<kIdPresetEditFirst+4) {
+        const int index=id-kIdPresetEditFirst;
+        const auto& chord=cfg_.hotkeys[static_cast<int>(HotkeyAction::Preset1)+index];
+        const auto shortcut=chord.virtual_key?utf8_to_wide(describe_chord(chord)):std::wstring(tr(Str::Unbound));
+        std::swprintf(text,512,tr(Str::TipPresetFormat),index+1,shortcut.c_str());
+    }
+    return text;
+}
+
+void ControlWindow::refresh_tooltips() {
+    // Callback text always uses the current config/language. Pop an already
+    // visible tooltip so a language/slot change cannot leave stale text shown.
+    if(impl_->tooltip) SendMessageW(impl_->tooltip,TTM_POP,0,0);
+}
+
 void ControlWindow::retranslate() {
     auto& s = *impl_;
     SetWindowTextW(hwnd_, tr(Str::AppTitle));
@@ -2645,6 +2589,13 @@ void ControlWindow::retranslate() {
     set_text(s.lang[0], tr(Str::LanguageChinese));
     set_text(s.lang[1], tr(Str::LanguageEnglish));
     set_text(s.zoom_caption, tr(Str::SectionZoom));
+    set_text(s.preset_caption, tr(Str::PresetValues));
+    set_text(s.theme_caption, tr(Str::UiThemeLabel));
+    const Str theme_labels[]={Str::UiThemeSwiss,Str::UiThemeLight,Str::UiThemeDark,Str::UiThemeSystem};
+    for(int i=0;i<4;++i) set_text(s.theme_btn[i],tr(theme_labels[i]));
+    set_text(s.hotkeys_hint,tr(Str::HotkeyHint));
+    refresh_drawer_labels();
+    refresh_tooltips();
     set_text(s.shape_caption, tr(Str::SectionShape));
     set_text(s.out_caption, tr(Str::SectionWindow));
     set_text(s.hk_caption, tr(Str::SectionHotkeysView));
@@ -2721,7 +2672,10 @@ HWND ControlWindow::hovered() const noexcept {
 }
 
 void ControlWindow::set_hovered(HWND control) noexcept {
-    if (impl_) impl_->hover = control;
+    if (impl_) {
+        impl_->hover = control;
+        InvalidateRect(hwnd_,nullptr,FALSE);
+    }
 }
 
 void ControlWindow::show() {
@@ -2772,6 +2726,12 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
     const bool have_previous = s.have_synced;
     cfg_ = cfg;
     s.have_synced = true;
+    if (!have_previous || previous.ui_theme!=cfg_.ui_theme) apply_theme();
+    if (!have_previous || previous.scale_filter!=cfg_.scale_filter ||
+        previous.target_fps!=cfg_.target_fps || previous.color_filter!=cfg_.color_filter ||
+        previous.language!=cfg_.language) refresh_drawer_labels();
+    if (!have_previous || previous.selection_slots!=cfg_.selection_slots ||
+        previous.hotkeys!=cfg_.hotkeys || previous.language!=cfg_.language) refresh_tooltips();
 
     refresh_factor_label();
 
@@ -2942,9 +2902,21 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
         tags += tr(Str::StatusFrozen);
         tags += L"]";
     }
-    std::swprintf(line, 512, L"%ls%ls   %ls %dx%d @ (%d, %d)%ls   %ls %dx%d   %.0f fps   %ls: %ls%ls",
+    std::wstring hint;
+    if (state==InteractionState::PassThrough || state==InteractionState::EdgeArmed) {
+        const auto& chord=cfg_.hotkeys[static_cast<std::size_t>(HotkeyAction::TogglePassThrough)];
+        if (chord.virtual_key) {
+            wchar_t text[160]{};
+            std::swprintf(text,160,tr(Str::StatusRecoverKey),utf8_to_wide(describe_chord(chord)).c_str());
+            hint+=text;
+        } else hint+=tr(Str::StatusRecoverUnbound);
+        if (cfg_.edge_dwell_enabled) hint+=tr(Str::StatusRecoverEdge);
+    }
+    if (frozen) hint+=tr(Str::StatusFrozenHint);
+    std::swprintf(line, 512, L"%ls%ls%ls\r\n%ls %dx%d @ (%d, %d)%ls   %ls %dx%d   %.0f fps   %ls: %ls%ls",
                   tr(state_label(state)),
                   state == InteractionState::Off ? tr(Str::StatusOffHint) : L"",
+                  hint.c_str(),
                   tr(Str::StatusSelection), width_of(selection_px),
                   height_of(selection_px), selection_px.left, selection_px.top,
                   tags.c_str(),

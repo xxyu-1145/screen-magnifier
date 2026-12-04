@@ -1,10 +1,38 @@
 # Status
 
-_Last updated: 2026-12-04 (stage 2A locally verified; performance variability recorded; stage 2B not started.)_
+_Last updated: 2026-12-04 (v1.3.0 stages 2A + 2B and three visual-review fixes verified, packaged, tagged `v1.3.0`, and published to GitHub Releases.)_
+
+
+## v1.3.0 — released (2026-12-04)
+
+Implemented P1-1/P1-2 from clean checkpoint `0700c35`, retaining all 2A behaviour and the 0..23 hotkey indices. Backlog was untouched; final verified build is released on `main`, tag `v1.3.0`, and GitHub Releases (`ScreenMagnifier-1.3.0.zip`).
+
+The visual-review follow-up changes exactly three production lines in `control_window.cpp`: explicit destination width/height avoids GDI+ DPI scaling of owner-drawn buttons; `Primary = 1` prevents a NULL Win32 property from falling back to Secondary; title height `header_h - 1` exposes the full Header separator. The new real-desktop regression covers 32 language/theme/layout/DPI combinations: **80 pixel assertions + 3 monitor/DPI prerequisites**. It failed **80/83** against the saved pre-fix EXE, then passed **83/83** after the fix. Both red/green logs and pixel JSON are retained in `build/v130-final-validation/ui-paint-fix/`.
+
+- The settings window opens at **920×789 at 125% DPI**, with the common settings in two columns. Advanced (1250) and hotkeys (1251) are collapsed by default; their native child HWNDs survive every collapse. Batched redraw, current-monitor height clamping and both scrollbars keep expanded content reachable (full expansion 1340px on a 1380px work area).
+- One drawing skeleton uses the three D-4 palettes for four saved choices: SwissLight (default), FluentLight, FluentDark and System. Borderless native EDITs retain input semantics inside rounded containers; read-only chord fields receive the same dark fill/text treatment. Themes, cold-start persistence and DWM dark titlebar were measured. System reads AppsUseLightTheme and responds to ImmersiveColorSet; only the current OS light setting was exercised, without changing the OS preference.
+- A single native Tooltip serves 15 controls. Hover, current-language text, preset shortcut details and saved-slot coordinates/size/shape updates were exercised. Contextual status uses the actual recovery shortcut (tested with Ctrl+J), edge recovery and frozen Shift+drag hints. Ten normal ZH/EN state combinations need 40–60px inside the available 75px status area.
+- Real GDI/GDI+ text-width checks now accompany canvas reachability checks; ZH/EN × all four themes × collapsed/expanded plus the real 150% secondary DPI passed. `docs/settings.png` is the current default normal UI; the 24 normal review images and secondary captures are in `build/v130-final-validation/`.
+
+**Final evidence:** 6178 core checks; all 14 acceptance gates reran against the fixed EXE and exit 0, with per-gate timestamps and matching hashes; v130 261/261 with zero skips (original 175 + 83 paint/DPI checks + 3 test prerequisites); runtime 22/22; visual 5/5; Point secondary/seam differences 0.00; Bicubic secondary 0.48 and seam left/right/full 0.46/0.75/0.86. The independent cubic reference has 4x/8x means 0.047/0.016, max error 1; final GPU samples 0.040/3.431ms. A 4x intermediate sample of 26.069ms remains recorded, so these are not universal GPU timing guarantees. Stress survived 15 show/hide cycles (1373 frames) and topology broadcast; current 0-degree rotation was pixel-exact. No mode or orientation was changed; no new 90/180 coverage is claimed.
+
+`measure_perf.py --label v130-release` finally passed all seven checks: idle/static/frozen/dynamic/off CPU **1.55/0.00/0.78/4.30/0.78%** of one core; working sets **33.9/65.3/65.5/66.4/2.3MB**; dynamic **56.2fps**, static **0fps**, frozen **0 repeated frames**. Separate hidden/tray idle measurement was **0.00%**. The first fixed-binary performance run failed at static **7.01% / 15.9fps**; its log and raw JSON are retained. The historical 2A dynamic 11.72% outlier and conservative static damage remain limitations; this run does not establish a universal 0% visible-window CPU or zero presentation in every static scene.
+
+The formal package is `dist/ScreenMagnifier-1.3.0.zip` (**599,649 bytes**), with a single portable EXE (**1,463,296 bytes**) and UTF-8 BOM README. Seven icons and the manifest are valid. All 14 concrete imported DLLs are Windows components (plus 11 API-set contracts). Build, dist and archived executables match byte for byte. EXE SHA-256: `787f06bb2afd06eb00fe075d1ee389fd190794d0e419292b373f911bace55531`; ZIP SHA-256: `43ed1bafc61e04830b81c6d3e7908df28ce7ac0124666b5cf17b162fc49595c3`.
+
+Real config SHA-256 before/after is `0c752282f51ef52c7c11095965ab03a8818bbc4c0f9684b02ae396d5b1952d8a`. Every app test still uses `_test_profile.py`; the historical v1.2.1 configuration loss below is not claimed to be recovered. The optional off-source cursor-dirty optimisation was not implemented.
+
+Retained red/diagnostic logs include initial text-fit failures, a browser obscuring two palette samples, a missing drawer reveal, stale native scrollbar metadata in the helper, and the runtime harness discarding all but the first status line (initially 19/22). These were investigated and the complete final gates rerun after the relevant repair. Read status control 1400 in full; do not identify drawer summaries as status or treat removed scrollbars' cached SCROLLINFO as an active range.
+
+Full command/results and all limitations are in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md). Current machine-readable evidence: `build/v130-final-validation/gates.json`, `artifact-integrity.json`, `perf-v130-release.json`, `normal-status-layout.json` and the per-gate logs. The earlier preview section below is historical.
+
+All 24 normal ZH/EN × theme × compact/expanded/bottom review images and both 150% secondary captures were refreshed with MAG_DIAG unset. `docs/settings.png` shows the black solid primary action and continuous Header rule. `review-capture-manifest.json` records all 26 image hashes, DPI and final EXE hash. The ordinary status text still fits in ten ZH/EN cases (40–60px required, 75px available).
+
+Follow-up failures are retained, not counted as passes: `features` initially sampled before deferred scroll painting/composition completed (72.72/channel; a 3-run diagnostic reproduced it twice), and now flushes pending paint/DWM without invalidating the language rows; the final difference is 0.00. The v130 recorder now injects the chord through one native input queue and waits for the actual saved binding. Its Bicubic timing uses a fixed changing-source interval and requires fresh frames/ticks while retaining every sample and the original 8ms/pixel limits. Earlier GPU samples reached 36.906–51.497ms; the saved pre-fix EXE also reproduced 52.006/74.331ms and automatic filter degradation. Background GPU activity was observed even without the magnifier, but causality is not established. Renderer source and downgrade rules were not changed, and none of these timing failures is claimed to be fixed by the three UI lines.
 
 ## v1.3.0-2A preview — local acceptance complete (2026-12-04)
 
-Stage 2A implements P1-0 / P1-3 / P1-4 / P1-5 in the living [improvement plan](IMPROVEMENT_PLAN.md). Stage 2B (folding layout, themes and explanatory tooltips) has not started. No commit, push or online release was performed in this task.
+Stage 2A implements P1-0 / P1-3 / P1-4 / P1-5 in the living [improvement plan](IMPROVEMENT_PLAN.md). At that checkpoint, stage 2B had not started; it is now implemented and verified in the final section above. No commit, push or online release was performed in this task.
 
 - Floating zoom scales from the last manual size/factor, caps proportionally at 70% of the cursor monitor work area, and retains the fixed position and uncapped reference.
 - Direct/Ctrl/off wheel policy persists; high-resolution wheel deltas accumulate. Shift-drag and an unbound middle button pan the source; frozen navigation is transient. Native context menus expose picking, floating mode, presets and filters.

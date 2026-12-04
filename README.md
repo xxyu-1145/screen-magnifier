@@ -1,6 +1,6 @@
 # 屏幕放大镜 · Screen Magnifier
 
-> 当前为 **v1.3.0-2A 预览**：浮窗同比例缩放、滚轮策略、源区/冻结漫游、原生右键子菜单、按需渲染与真正 Bicubic 已完成本地验收；2B 设置窗重构/主题尚未开始。下图仍为 v1.2.1 历史截图。
+> **v1.3.0 已正式发布**：包含浮窗同比例缩放、可配置滚轮缩放、源区/冻结漫游、按需渲染节能、4×4 Catmull-Rom 双三次采样、两列折叠布局、四档实时主题与原生行为提示；便携包已在 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/tag/v1.3.0) 发布，完整实测与边界见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
 
 - 可操作态的滚轮默认直接缩放，也可选 Ctrl+滚轮或关闭；穿透态真实点击和滚轮交给底层程序。
 - Shift+左键拖动平移采样区；中键未绑定为快捷键时也可拖动。冻结时临时浏览已冻结屏幕，解冻/关闭清除偏移，不覆盖固定选区。
@@ -10,9 +10,17 @@
 
 默认中文界面，内置一键中英文切换。基于 C++20、Win32、D3D11、DXGI Desktop Duplication 与 DirectComposition 构建，零第三方运行库依赖、免安装、单文件绿色便携（仅在用户主动勾选「开机自启」时写入当前用户级 `HKCU\...\Run` 启动项）。
 
-![v1.2.1 设置窗口界面](docs/settings.png)
+![v1.3.0 设置窗口界面（极简暖白默认折叠态）](docs/settings.png)
 
-*v1.2.1 设置窗口：3 列 8 卡片布局，集成倍率预设、圆角调节、不透明度、帧率档位、阅读滤镜、浮窗随动、画面冻结与复制，以及全部 24 项可自定义快捷键。*
+*v1.3.0 设置窗口（默认极简暖白 · 折叠态）：常用设置两列展开，高级设置与 24 项快捷键默认收起，炭黑主按钮层级清晰；悬停控件可查看行为说明与选区槽位预览。*
+
+![v1.3.0 设置窗口深色主题](docs/settings-dark.png)
+
+*Fluent 深色主题（含 Windows 暗色标题栏与无白边暗色输入框）：在「高级设置 → 渲染与外观 → 主题」中可于极简暖白、Fluent 浅色、Fluent 深色与跟随系统间即时热切换。*
+
+![v1.3.0 设置窗口展开态](docs/settings-expanded.png)
+
+*展开「高级设置」与「快捷键设置」：按需展开渲染/滤镜/主题/启动项与全部 24 项可重绑快捷键，窗口高度自动适配屏幕工作区并支持横竖双向滚动。*
 
 ![340×220 选区 3 倍实时放大效果](docs/magnifier.png)
 
@@ -41,6 +49,8 @@
 - **非对称多屏与旋转屏幕适配**：完整支持负坐标虚拟桌面与混合横竖屏旋转（`0° / 90° / 270°`），按显示器独立探测 DXGI / GDI 并在采集失败时透出输出编号与原因，内置空洞防滞留吸附。
 - **开机自启、启动即穿透与静默托盘启动**：提供用户级「开机自启」、「启动即鼠标穿透」、「启动时最小化到托盘」以及 `--minimized` 命令行参数；设置窗隐藏时空闲 CPU 接近 `0%`。
 - **托盘唤醒与恢复**：单击托盘图标打开设置、双击切换放大镜显隐；重复启动将已有设置窗置前，`--minimized` 保持静默；资源管理器重建任务栏时自动补回托盘图标。
+- **两列折叠布局与四档主题**：倍率/形状和窗口/交互始终展开；高级设置、24 项快捷键分别展开。主题在「高级设置 → 渲染与外观」切换：极简暖白（默认）、Fluent 浅色、Fluent 深色、跟随系统；选择跟随系统时响应 Windows 应用深浅色变化。圆角输入框、胶囊分段和开关共用色板，配置持久化到 `ui_theme`。
+- **行为说明**：跟随鼠标、浮窗随动、滚轮缩放、边缘唤回和预设输入框提供原生悬停提示；槽位 1–4 动态显示坐标、尺寸与形状。穿透状态栏显示当前恢复快捷键和边缘唤回提示，冻结时显示 Shift+拖动浏览周边。
 - **中英双语与窄屏/高 DPI 滚动**：标题栏一键切换中英文即时全局生效；窗口尺寸小于自然宽度或高度时自动启用横竖双向滚动条，保证窄屏与高 DPI 下所有控件完整可达。
 
 ---
@@ -49,7 +59,7 @@
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases) 下载页面所列版本的便携 ZIP，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。当前源码构建的本地包版本为 `1.3.0-2A`（2A 核心交互/渲染预览，2B 折叠布局与主题尚未实施），线上发布状态以 Releases 页面为准。
+前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载 `ScreenMagnifier-1.3.0.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
 
 ### 从源码运行
 
@@ -87,7 +97,7 @@
 
 - **修饰键要求**：普通字母/数字键需配合 `Ctrl` / `Alt` / `Shift` 修饰键，防止误吞其他程序的常规输入；`F1–F12` 功能键可单独绑定。`PrintScreen` 与媒体/音量键会先被系统截获，无法在录键框中捕获；系统键 `Win` 按下时会弹出开始菜单中断录键，如需 `Win` 组合键可手动编辑 `config.json`。
 - **鼠标按键绑定**：支持将鼠标右键、中键与双侧键（单按或搭配修饰键）设为快捷键。已绑定的鼠标按键由低级鼠标钩子接管（不会再传给光标下方窗口）；仅当存在鼠标按键绑定时才安装该钩子，纯键盘用户零额外开销。
-- **热键冲突与严格兼容模式**：当组合键已被其他程序占用时，默认仅对冲突项启用低级键盘钩子接管，并在状态栏提示；若不希望加载任何输入钩子，可在「交互」卡片勾选**「严格兼容模式」**，此时仅使用 `RegisterHotKey`。
+- **热键冲突与严格兼容模式**：当组合键已被其他程序占用时，默认仅对冲突项启用低级键盘钩子接管，并在状态栏提示；若不希望加载任何输入钩子，可在「高级设置 → 启动与兼容」卡片勾选**「严格兼容模式」**，此时仅使用 `RegisterHotKey`。
 
 ---
 
@@ -121,7 +131,7 @@ src/platform    显示器拓扑与 DPI、输入线程、托盘菜单、自启注
 src/capture     ICaptureBackend 接口；DXGI Desktop Duplication 主路径与 GDI BitBlt 回退
 src/render      D3D11 着色器渲染管线、GPU 冻结深拷贝、剪贴板回读与 DirectComposition 呈现
 src/app         设置窗、放大覆盖窗、框选遮罩、组合根与程序入口
-tests/          5965 项核心单元测试与多套真实桌面端到端验收脚本
+tests/          6178 项核心单元测试与多套真实桌面端到端验收脚本
 ```
 
 ### 关键设计原则
@@ -140,10 +150,10 @@ tests/          5965 项核心单元测试与多套真实桌面端到端验收�
 
 ```bash
 python -m pip install ziglang
-./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.3.0-2A.zip
+./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.3.0.zip
 ./build.sh release      # 生成 build/magnifier.exe
 ./build.sh console      # 带控制台的发布版，便于诊断输出
-./build.sh test         # 构建并运行 5965 项核心检查
+./build.sh test         # 构建并运行 6178 项核心检查
 ./build.sh debug        # -O0 调试构建（启用断言）
 ./build.sh clean        # 清理 build/
 ```
@@ -153,7 +163,7 @@ python -m pip install ziglang
 | 产物 | 说明 |
 |---|---|
 | `ScreenMagnifier.exe` | 独立单文件可执行程序（约 1.4 MB），内嵌 7 档图标与 `PerMonitorV2` / `asInvoker` 清单 |
-| `ScreenMagnifier-1.3.0-2A.zip` | 便携分发包（约 0.56 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
+| `ScreenMagnifier-1.3.0.zip` | 便携分发包（约 0.57 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
 
 所有导入 DLL（`d3d11`、`dxgi`、`dcomp`、`gdiplus`、`comctl32`、`kernel32`、UCRT 等）均为 Windows 10/11 系统自带，无需附带额外运行库；`D3DCompile` 在运行时从 `d3dcompiler_47.dll` 动态加载。设置环境变量 `MAG_DIAG=1` 可在状态栏附加内部帧计数与桌面几何诊断信息。
 
@@ -162,9 +172,9 @@ python -m pip install ziglang
 ## 测试与实测数据
 
 ```bash
-./build.sh test                                      # 5965 项核心领域单元测试
+./build.sh test                                      # 6178 项核心领域单元测试
 python tests/verify_v120.py --require-live-desktop   # v1.2.0 全量验收（布局/双轴滚动/解绑/冻结像素/CF_DIB/浮窗）
-python tests/verify_v130.py --require-live-desktop   # 2A 行为与像素验收（自动隔离 APPDATA）
+python tests/verify_v130.py --require-live-desktop   # 2A/2B 行为、布局、主题与像素验收（自动隔离 APPDATA）
 python tests/verify_v121.py --require-live-desktop   # v1.2.1 修复验收（边框像素/拖边锚点/按钮/录键/托盘恢复/单实例）
 python tests/verify_v110.py --require-live-cursor    # v1.1.0 快捷键、跟随鼠标、指针叠加与自启/静默启动
 python tests/verify_multimonitor.py --require-pixels # 非对称多屏框选、空洞吸附、270° 旋转与跨屏接缝像素比对
@@ -182,7 +192,13 @@ python tools/check_resources.py dist/ScreenMagnifier.exe # 校验嵌入图标与
 
 更多版本验收记录与演进细节见 [docs/STATUS.md](docs/STATUS.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
-### v1.3.0-2A 实测（2026-12-04）
+### 正式 v1.3.0 本地实测（2026-12-04）
+
+6178 核心检查、261 项 v130 专项与 22 项运行时检查通过；同一最终 EXE 的 14 项活动桌面门禁均退出 0。人工审图发现的混合 DPI 按钮缩小、主按钮失去强调色和 Header 断线已修复，新增 83 项像素/DPI 回归先报红再全过。中英文所有主题的折叠/展开文字及 125%/150% DPI 实测通过，默认窗体 920×789；普通状态栏 10 种中英场景完整可读。Point 双屏/接缝误差 0.00，Bicubic 接缝整体均差 0.86。
+
+正式 EXE 1,463,296 字节、ZIP 599,649 字节，仅导入 Windows 系统 DLL。隐藏托盘空闲 CPU 0.00%；设置窗存在时最终空闲/静态/冻结/动态 CPU 为 1.55/0.00/0.78/4.30%，动态 56.2fps，冻结无重复呈现，七项预算通过。本轮首次静态 CPU 7.01% 超预算、GPU 瞬时超时及历史动态 CPU 11.72% 样本均保留于验证记录；不宣称所有场景绝对零 CPU/零重绘。真实用户配置哈希未变。
+
+### v1.3.0-2A 历史实测（2026-12-04）
 
 最终二进制通过 14 项活动桌面门禁、6144 项核心检查、56 项 2A 专项检查与 22 项运行时检查。双屏 Point 像素误差为 0.00，Bicubic 的 4×/8× 独立参考比对最大通道误差均为 1。
 
@@ -215,7 +231,7 @@ python tools/check_resources.py dist/ScreenMagnifier.exe # 校验嵌入图标与
 
 ## 配置文件
 
-配置原子写入 `%APPDATA%\Magnifier\config.json`，支持手动编辑；加载时会自动做合法性夹紧，文件损坏时恢复默认并在状态栏提示原因。`language` 字段支持 `"zh"` 或 `"en"`。
+配置原子写入 `%APPDATA%\Magnifier\config.json`，支持手动编辑；加载时会自动做合法性夹紧，文件损坏时恢复默认并在状态栏提示原因。`language` 字段支持 `"zh"` 或 `"en"`；`ui_theme` 支持 `"swiss"`（默认）、`"fluent_light"`、`"fluent_dark"`、`"system"`，旧配置缺省兼容默认暖白。
 
 ## 开源协议
 

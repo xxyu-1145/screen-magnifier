@@ -19,33 +19,47 @@ Gdiplus::FontFamily* pick_family(const wchar_t* const* candidates, std::size_t c
     return nullptr;
 }
 
-Theme build_theme() {
+UiTheme active_theme = UiTheme::SwissLight;
+
+Theme build_theme(UiTheme which) {
     Theme t;
-    // A very slight vertical gradient on the page: enough to read as a surface
-    // rather than a flat fill, not enough to notice as a gradient.
-    t.page_top = Gdiplus::Color(255, 0xF7, 0xF8, 0xFB);
-    t.page_bottom = Gdiplus::Color(255, 0xEC, 0xEF, 0xF5);
-    t.card = Gdiplus::Color(255, 0xFF, 0xFF, 0xFF);
-    t.card_edge = Gdiplus::Color(255, 0xE6, 0xEA, 0xF1);
-    t.separator = Gdiplus::Color(255, 0xE9, 0xEC, 0xF2);
-
-    t.text = Gdiplus::Color(255, 0x1B, 0x20, 0x2B);
-    t.text_muted = Gdiplus::Color(255, 0x68, 0x71, 0x82);
-    t.accent = Gdiplus::Color(255, 0x3B, 0x7B, 0xF0);
-    t.accent_dark = Gdiplus::Color(255, 0x2A, 0x5C, 0xC4);
-    t.accent_soft = Gdiplus::Color(255, 0xE9, 0xF0, 0xFE);
-    t.on_accent = Gdiplus::Color(255, 0xFF, 0xFF, 0xFF);
-
-    t.control = Gdiplus::Color(255, 0xFF, 0xFF, 0xFF);
-    t.control_edge = Gdiplus::Color(255, 0xDA, 0xDF, 0xE8);
-    t.field = Gdiplus::Color(255, 0xFF, 0xFF, 0xFF);
-    t.field_edge = Gdiplus::Color(255, 0xD5, 0xDB, 0xE5);
+    // D-4 tokens: one skeleton, three palettes. No per-control theme branches.
+    struct Palette {
+        unsigned page, card, edge, accent, hover, on_accent, field, field_edge;
+        unsigned text, muted, disabled, field_hover, toggle_off;
+    };
+    static constexpr Palette palettes[] = {
+        {0xF6F5F3, 0xFFFFFF, 0xE4E4E7, 0x18181B, 0x27272A, 0xFFFFFF,
+         0xF4F4F5, 0xE4E4E7, 0x18181B, 0x71717A, 0xA1A1AA, 0xEBEBED, 0xD4D4D8},
+        {0xF3F5F8, 0xFFFFFF, 0xE5E7EB, 0x0067C0, 0x005A9E, 0xFFFFFF,
+         0xF8FAFC, 0xD1D5DB, 0x111827, 0x6B7280, 0x9CA3AF, 0xEFF3F8, 0xCBD5E1},
+        {0x1B1D22, 0x252830, 0x353945, 0x2563EB, 0x3B82F6, 0xFFFFFF,
+         0x181A1F, 0x3B4252, 0xF3F4F6, 0x9CA3AF, 0x6B7280, 0x303541, 0x4B5262},
+    };
+    const auto& p = palettes[static_cast<unsigned>(which) < 3 ? static_cast<unsigned>(which) : 0];
+    const auto c = [](unsigned rgb) { return Gdiplus::Color(0xFF000000u | rgb); };
+    t.page_top = t.page_bottom = c(p.page);
+    t.card = t.control = c(p.card);
+    t.card_edge = t.separator = t.control_edge = c(p.edge);
+    t.accent = c(p.accent);
+    t.accent_dark = c(p.hover);
+    t.on_accent = c(p.on_accent);
+    t.field = c(p.field);
+    t.field_edge = c(p.field_edge);
+    t.text = c(p.text);
+    t.text_muted = c(p.muted);
+    t.text_disabled = c(p.disabled);
+    t.accent_soft = t.field_hover = c(p.field_hover);
+    t.toggle_off = c(p.toggle_off);
+    t.dark = which == UiTheme::FluentDark;
 
     static const wchar_t* const kText[] = {L"Microsoft YaHei UI", L"Microsoft YaHei",
                                            L"Segoe UI", L"Tahoma"};
     static const wchar_t* const kSymbol[] = {L"Segoe UI Symbol", L"Segoe UI", L"Tahoma"};
-    t.body_family = pick_family(kText, std::size(kText));
-    t.symbol_family = pick_family(kSymbol, std::size(kSymbol));
+    static auto* body = pick_family(kText, std::size(kText));
+    static auto* symbols = pick_family(kSymbol, std::size(kSymbol));
+    t.body_family = body;
+    t.symbol_family = symbols;
     return t;
 }
 
@@ -61,8 +75,13 @@ GdiPlusScope::~GdiPlusScope() {
 }
 
 const Theme& theme() {
-    static const Theme instance = build_theme();
-    return instance;
+    static const Theme instances[] = {build_theme(UiTheme::SwissLight),
+        build_theme(UiTheme::FluentLight), build_theme(UiTheme::FluentDark)};
+    return instances[static_cast<unsigned>(active_theme)];
+}
+
+void set_theme(UiTheme effective) {
+    active_theme = static_cast<unsigned>(effective) < 3 ? effective : UiTheme::SwissLight;
 }
 
 void round_rect_path(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r,
@@ -127,8 +146,9 @@ void drop_shadow(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float radius, fl
 void draw_text(Gdiplus::Graphics& g, const wchar_t* text, const Gdiplus::RectF& r,
                Gdiplus::Font& font, const Gdiplus::Color& colour, unsigned flags) {
     Gdiplus::StringFormat format;
-    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-    format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    format.SetFormatFlags((flags & TextWrap) ? 0 : Gdiplus::StringFormatFlagsNoWrap);
+    format.SetTrimming((flags & TextEllipsis) ? Gdiplus::StringTrimmingEllipsisCharacter
+                                             : Gdiplus::StringTrimmingNone);
     format.SetHotkeyPrefix(Gdiplus::HotkeyPrefixNone);
 
     if (flags & TextCenter) {

@@ -130,15 +130,15 @@ def find(pid: int, cls: str | None = None) -> list[tuple[int, bool, tuple, int]]
 
 
 def status(pid: int) -> str:
-    """The live status line, identified by its frame-rate readout."""
+    """The complete multiline status, identified by stable control ID 1400."""
     out: list[str] = []
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def cb(h, _):
         b = ctypes.create_unicode_buffer(4096)
         u.GetWindowTextW(h, b, 4096)
-        if " fps" in b.value:
-            out.append(b.value.split("\n")[0])
+        if u.GetDlgCtrlID(h) == 1400:
+            out.append(b.value)  # status is multiline; keep counters and notices
         return True
 
     for h, _, _, _ in find(pid, "MagControlWindow"):
@@ -512,6 +512,8 @@ def main() -> int:
         return buf.value
 
     def click_control(hwnd) -> None:
+        from _settings_ui import reveal_control
+        reveal_control(hwnd)
         u.SendMessageW.restype = ctypes.c_ssize_t
         u.SendMessageW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_void_p]
         u.SendMessageW(hwnd, 0x0201, 1, None)       # WM_LBUTTONDOWN
@@ -634,6 +636,9 @@ def main() -> int:
         settings4 = find(p4.pid, "MagControlWindow")[0][0]
         click_to_foreground(settings4)
         field4 = find_child(p4.pid, 1100 + ACTION["ZoomIn"])
+        if field4:
+            from _settings_ui import reveal_control
+            reveal_control(field4)
         if field4 is None:
             rep.add("a mouse button can be bound as a hotkey, and it fires", False,
                     "the chord field was not found")

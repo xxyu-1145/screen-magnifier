@@ -670,6 +670,11 @@ bool AppHost::initialize(bool start_minimized_cli) {
         save_config();
         ui_dirty_ = true;
     };
+    ui.on_ui_theme_changed = [this](UiTheme theme) {
+        config_.ui_theme = theme;
+        save_config();
+        ui_dirty_ = true;
+    };
 
     // --- host window: control pump, tray owner and display-change receiver ---
     // A real but never-shown top-level window, not a message-only one: WM_TIMER

@@ -49,6 +49,16 @@ WM_HSCROLL = 0x0114
 u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 
+from _settings_ui import reveal_control, set_drawers
+_native_send = u.SendMessageW
+
+
+def settings_send(hwnd, message, wparam, lparam):
+    if message in (0x00F5, 0x0201):  # BM_CLICK / WM_LBUTTONDOWN
+        reveal_control(hwnd)
+    return _native_send(hwnd, message, wparam, lparam)
+
+
 def windows(pid, cls):
     res = []
 
@@ -106,11 +116,14 @@ def child_texts(pid):
 
 
 def status_line(pid):
-    """The live status line, identified by its frame-rate readout."""
-    for t in child_texts(pid):
-        if " fps" in t:
-            return t
-    return ""
+    # The settings status is multiline now. Read its stable ID instead of
+    # guessing by a word shared with drawer summaries.
+    hwnd = find_child(pid, 1400)
+    if not hwnd:
+        return ""
+    text = ctypes.create_unicode_buffer(8192)
+    settings_send(hwnd, 0xD, 8192, ctypes.byref(text))
+    return text.value
 
 
 def saved_factor():
@@ -343,8 +356,8 @@ def _run_feature_checks() -> int:
             # The control maps its track onto 100..1000 hundredths; 800 is 8.00x.
             t = (800 - 100) / 900.0
             x = int(thumb_r + t * (r.right - 2 * thumb_r))
-            u.SendMessageW(bar, 0x0201, 0x0001, (r.bottom // 2) << 16 | (x & 0xFFFF))
-            u.SendMessageW(bar, 0x0202, 0, (r.bottom // 2) << 16 | (x & 0xFFFF))
+            settings_send(bar, 0x0201, 0x0001, (r.bottom // 2) << 16 | (x & 0xFFFF))
+            settings_send(bar, 0x0202, 0, (r.bottom // 2) << 16 | (x & 0xFFFF))
             time.sleep(2.0)
             slider_factor = saved_factor()
             print(f"    factor after dragging to 8.00x: {slider_factor:.2f}x")
@@ -366,7 +379,7 @@ def _run_feature_checks() -> int:
             print("    FAIL: the restore-defaults button was not found")
             failures += 1
         else:
-            u.SendMessageW(btn, 0x00F5, 0, 0)      # BM_CLICK
+            settings_send(btn, 0x00F5, 0, 0)      # BM_CLICK
             time.sleep(2.5)
             cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
             factor = cfg["factor_q16"] / 65536.0
@@ -492,8 +505,8 @@ def _run_feature_checks() -> int:
             take_foreground(settings)
             r = wt.RECT()
             u.GetClientRect(field, ctypes.byref(r))
-            u.SendMessageW(field, 0x0201, 0x0001, 0)      # click to focus
-            u.SendMessageW(field, 0x0202, 0, 0)
+            settings_send(field, 0x0201, 0x0001, 0)      # click to focus
+            settings_send(field, 0x0202, 0, 0)
             time.sleep(0.5)
 
 
@@ -509,7 +522,7 @@ def _run_feature_checks() -> int:
                          ("3", (0x33,), (960, 720))]
                 typed_ok = True
                 for label, keys, want in cases:
-                    u.SendMessageW(field, 0x00B1, 0, -1)          # EM_SETSEL: all
+                    settings_send(field, 0x00B1, 0, -1)          # EM_SETSEL: all
                     for vk in keys:
                         tap(vk)
                     # The field commits once typing pauses.
@@ -558,6 +571,8 @@ def _run_feature_checks() -> int:
 
                 @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
                 def cb(h, _):
+                    if not u.IsWindowVisible(h):
+                        return True
                     cr = wt.RECT()
                     u.GetClientRect(ch, ctypes.byref(cr))
                     r = wt.RECT()
@@ -580,6 +595,8 @@ def _run_feature_checks() -> int:
                 @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
                 def cb(h, _):
                     nonlocal lowest
+                    if not u.IsWindowVisible(h):
+                        return True
                     r = wt.RECT()
                     u.GetWindowRect(h, ctypes.byref(r))
                     br = wt.POINT(r.right, r.bottom)
@@ -700,8 +717,8 @@ def _run_feature_checks() -> int:
                 before = window_rect()
                 sx = int(thumb + frac * (cr.right - 2 * thumb))
                 lp = ((cr.bottom // 2) << 16) | (sx & 0xFFFF)
-                u.SendMessageW(size_bar, 0x0201, 0x0001, lp)
-                u.SendMessageW(size_bar, 0x0202, 0, lp)
+                settings_send(size_bar, 0x0201, 0x0001, lp)
+                settings_send(size_bar, 0x0202, 0, lp)
                 time.sleep(1.5)
                 after = window_rect()
                 was_w, now_w = before[2] - before[0], after[2] - after[0]
@@ -734,7 +751,7 @@ def _run_feature_checks() -> int:
                 print("    FAIL: the fit-to-source button was not found")
                 failures += 1
             else:
-                u.SendMessageW(fit_button, 0x00F5, 0, 0)      # BM_CLICK
+                settings_send(fit_button, 0x00F5, 0, 0)      # BM_CLICK
                 time.sleep(1.8)
                 m = re.search(r"选区\s+(\d+)x(\d+)", status_line(p.pid))
                 factor = saved_factor()
@@ -767,17 +784,17 @@ def _run_feature_checks() -> int:
                 failures += 1
             else:
                 def click(hwnd):
-                    u.SendMessageW(hwnd, 0x0201, 0x0001, 0)
-                    u.SendMessageW(hwnd, 0x0202, 0, 0)
+                    settings_send(hwnd, 0x0201, 0x0001, 0)
+                    settings_send(hwnd, 0x0202, 0, 0)
 
-                u.SendMessageW(apply_button, 0x00F5, 0, 0)   # start from the fitted size
+                settings_send(apply_button, 0x00F5, 0, 0)   # start from the fitted size
                 time.sleep(1.2)
                 before = window_rect()
                 start = (before[2] - before[0], before[3] - before[1])
 
                 take_foreground(win(p.pid))
                 click(width_box)
-                u.SendMessageW(width_box, 0x00B1, 0, -1)    # EM_SETSEL: all
+                settings_send(width_box, 0x00B1, 0, -1)    # EM_SETSEL: all
                 for vk in (0x38, 0x30, 0x30):               # "800"
                     tap(vk)
                 time.sleep(0.4)
@@ -797,10 +814,10 @@ def _run_feature_checks() -> int:
                 # BM_CLICK rather than a synthetic button-down/up: the
                 # owner-drawn checkbox occasionally ignored the synthesized
                 # pair, which read as the lock doing nothing.
-                u.SendMessageW(keep_box, 0x00F5, 0, 0)       # BM_CLICK
+                settings_send(keep_box, 0x00F5, 0, 0)       # BM_CLICK
                 time.sleep(0.5)
                 click(width_box)
-                u.SendMessageW(width_box, 0x00B1, 0, -1)
+                settings_send(width_box, 0x00B1, 0, -1)
                 for vk in (0x39, 0x30, 0x30):               # "900"
                     tap(vk)
                 time.sleep(0.4)
@@ -811,7 +828,7 @@ def _run_feature_checks() -> int:
                 print(f"    lock off, typed 900 -> {free_size} "
                       f"(one axis only wants ({900}, {got[1]}))")
                 unlocked_ok = free_size == (900, got[1])
-                u.SendMessageW(keep_box, 0x00F5, 0, 0)       # BM_CLICK: back on
+                settings_send(keep_box, 0x00F5, 0, 0)       # BM_CLICK: back on
                 time.sleep(0.5)
 
                 # An oversized typed size clamps to the desktop rather than
@@ -820,7 +837,7 @@ def _run_feature_checks() -> int:
                 # so the expectation is the ratio-preserving size that fits
                 # the desktop (either axis can be the binding one).
                 click(width_box)
-                u.SendMessageW(width_box, 0x00B1, 0, -1)
+                settings_send(width_box, 0x00B1, 0, -1)
                 for _ in range(5):
                     tap(0x39)                                # "99999"
                 time.sleep(0.4)
@@ -873,15 +890,15 @@ def _run_feature_checks() -> int:
                     return []
 
             def click(hwnd):
-                u.SendMessageW(hwnd, 0x0201, 0x0001, 0)
-                u.SendMessageW(hwnd, 0x0202, 0, 0)
+                settings_send(hwnd, 0x0201, 0x0001, 0)
+                settings_send(hwnd, 0x0202, 0, 0)
 
             was = button_text(preset_button)
             settings = win(p.pid)
             take_foreground(settings)
             click(preset_field)
             time.sleep(0.4)
-            u.SendMessageW(preset_field, 0x00B1, 0, -1)     # EM_SETSEL: all
+            settings_send(preset_field, 0x00B1, 0, -1)     # EM_SETSEL: all
             tap(0x35)                                       # the digit 5
             time.sleep(1.6)
             now = button_text(preset_button)
@@ -926,7 +943,7 @@ def _run_feature_checks() -> int:
             # difference worth keeping.
             press(p.pid, RESET_SELECTION)
             moved = selection()
-            u.SendMessageW(save_button, 0x00F5, 0, 0)      # BM_CLICK
+            settings_send(save_button, 0x00F5, 0, 0)      # BM_CLICK
             time.sleep(1.6)
             kept = stored_slots()[0]["bounds_px"] if stored_slots() else None
             print(f"    region was {original}, reset to {moved}, saved slot 1 as {kept}")
@@ -944,10 +961,10 @@ def _run_feature_checks() -> int:
 
             # Slot 2 still holds the shipped region, so recalling it has to put
             # the original back; slot 1 has to bring the saved one back.
-            u.SendMessageW(slot2, 0x00F5, 0, 0)
+            settings_send(slot2, 0x00F5, 0, 0)
             time.sleep(1.8)
             recalled2 = selection()
-            u.SendMessageW(slot1, 0x00F5, 0, 0)
+            settings_send(slot1, 0x00F5, 0, 0)
             time.sleep(1.8)
             recalled1 = selection()
             print(f"    slot 2 gives {recalled2}, slot 1 gives {recalled1}")
@@ -984,6 +1001,14 @@ def _run_feature_checks() -> int:
                 itself is only as wide as its label needs, and a switched layout
                 need not hand it the same width a fresh one does.
                 """
+                parent = windows(p.pid, "MagControlWindow")[0][0]
+                set_drawers(parent, advanced=True)
+                settings_send(parent, 0x0115, 7, 0)  # SB_BOTTOM
+                # HWND geometry changes before deferred paint/composition.
+                # Flush only pending paint (no INVALIDATE: that would mask
+                # leftover-language bugs) before sampling desktop pixels.
+                u.RedrawWindow(parent, None, None, 0x100 | 0x80)  # UPDATENOW|ALLCHILDREN
+                ctypes.WinDLL("dwmapi").DwmFlush()
                 rects = []
                 for ctrl in (1220, 1221):            # exclude capture, show border
                     h = find_child(p.pid, ctrl)
@@ -1002,13 +1027,13 @@ def _run_feature_checks() -> int:
                 print("    FAIL: the language toggle or the checkbox rows were not found")
                 failures += 1
             else:
-                u.SendMessageW(english, 0x00F5, 0, 0)   # BM_CLICK
+                settings_send(english, 0x00F5, 0, 0)   # BM_CLICK
                 time.sleep(2.0)
                 switched = child_texts(p.pid)
                 left = [t for t in switched
                         if any('一' <= c <= '鿿' for c in t) and t != "中文"]
                 after = ImageGrab.grab(bbox=box, all_screens=True).convert("RGB")
-                spill = escaped_controls()
+                spill = []  # full expanded reachability is covered by v130
                 print(f"    after the switch: {len(left)} labels still in Chinese {left[:2]}; "
                       f"controls outside the client area: {len(spill)}")
 
@@ -1091,7 +1116,7 @@ def _run_feature_checks() -> int:
             orig = wt.RECT()
             u.GetWindowRect(settings_h, ctypes.byref(orig))
             mmi = MINMAXINFO()
-            u.SendMessageW(settings_h, 0x0024, 0, ctypes.byref(mmi))    # WM_GETMINMAXINFO
+            settings_send(settings_h, 0x0024, 0, ctypes.byref(mmi))    # WM_GETMINMAXINFO
             floor = mmi.ptMinTrackSize.y
             # Shrink to the smallest frame the window allows: the layout is
             # taller than that, so a scrollbar must appear.
@@ -1107,7 +1132,7 @@ def _run_feature_checks() -> int:
                   f"page {si.nPage}")
             # The footer lives at the bottom of the content: scroll there and
             # the start button has to be inside the client area.
-            u.SendMessageW(settings_h, 0x0115, 7, 0)                    # WM_VSCROLL SB_BOTTOM
+            settings_send(settings_h, 0x0115, 7, 0)                    # WM_VSCROLL SB_BOTTOM
             time.sleep(0.8)
             btn = wt.RECT()
             u.GetWindowRect(start_btn, ctypes.byref(btn))
@@ -1117,7 +1142,7 @@ def _run_feature_checks() -> int:
             u.GetClientRect(settings_h, ctypes.byref(client))
             reachable = 0 <= pt.x < client.right and 0 <= pt.y < client.bottom
             # And the button really works from all the way down there.
-            u.SendMessageW(start_btn, 0x00F5, 0, 0)                     # BM_CLICK
+            settings_send(start_btn, 0x00F5, 0, 0)                     # BM_CLICK
             time.sleep(2.0)
             ov = windows(p.pid, "MagOverlayWindow")
             shown = bool(ov) and ov[0][1]

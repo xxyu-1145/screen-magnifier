@@ -87,7 +87,7 @@ def texts(pid):
 def status(pid):
     for t in texts(pid):
         if t.startswith("state="):
-            return t.split("\n")[0]
+            return t
     return "(no status)"
 
 

@@ -1,10 +1,7 @@
 // app/ui_draw.h — the drawing layer the settings window is painted with.
 //
-// The first version drew its chrome with GDI's RoundRect and a one-pixel pen,
-// which is a wireframe: hard aliased edges, flat fills, no depth. This layer
-// uses GDI+ instead, so shapes are anti-aliased, fills can be gradients, and
-// panels can carry a soft shadow — the things that make a surface read as
-// rendered rather than sketched.
+// Shared antialiased paths and text for the three D-4 palettes. Settings keep
+// native controls/input semantics and draw clean, flat surfaces around them.
 #pragma once
 
 #define WIN32_LEAN_AND_MEAN
@@ -16,6 +13,7 @@
 #include <gdiplus.h>
 
 #include <memory>
+#include "core/config.h"
 
 namespace mag::ui {
 
@@ -36,7 +34,7 @@ private:
     bool started_{false};
 };
 
-// The palette and the type faces, resolved once per process.
+// Palette tokens and shared type faces; selected on the UI thread.
 struct Theme {
     Gdiplus::Color page_top{};
     Gdiplus::Color page_bottom{};
@@ -46,6 +44,7 @@ struct Theme {
 
     Gdiplus::Color text{};
     Gdiplus::Color text_muted{};
+    Gdiplus::Color text_disabled{};
     Gdiplus::Color accent{};
     Gdiplus::Color accent_dark{};
     Gdiplus::Color accent_soft{};
@@ -55,6 +54,9 @@ struct Theme {
     Gdiplus::Color control_edge{};
     Gdiplus::Color field{};
     Gdiplus::Color field_edge{};
+    Gdiplus::Color field_hover{};
+    Gdiplus::Color toggle_off{};
+    bool dark{false};
 
     Gdiplus::FontFamily* body_family{nullptr};
     Gdiplus::FontFamily* symbol_family{nullptr};
@@ -65,6 +67,11 @@ struct Theme {
 
 // Resolved on first use; never null.
 const Theme& theme();
+// UI-thread only. System is resolved by ControlWindow, without changing OS settings.
+void set_theme(UiTheme effective);
+inline COLORREF colour_ref(const Gdiplus::Color& c) {
+    return RGB(c.GetR(), c.GetG(), c.GetB());
+}
 
 // --- shapes ---------------------------------------------------------------
 

@@ -212,6 +212,16 @@ class SCROLLINFO(ctypes.Structure):
     ]
 
 
+from _settings_ui import reveal_control, set_drawers
+_native_send = u.SendMessageW
+
+
+def settings_send(hwnd, message, wparam, lparam):
+    if message in (0x00F5, 0x0201):  # BM_CLICK / WM_LBUTTONDOWN
+        reveal_control(hwnd)
+    return _native_send(hwnd, message, wparam, lparam)
+
+
 def find_running_magnifiers() -> list[int]:
     class PE32W(ctypes.Structure):
         _fields_ = [
@@ -301,11 +311,15 @@ def child_texts(pid: int) -> list[str]:
     return out
 
 
-def status_line(pid: int) -> str:
-    for t in child_texts(pid):
-        if " fps" in t:
-            return t
-    return ""
+def status_line(pid):
+    # The settings status is multiline now. Read its stable ID instead of
+    # guessing by a word shared with drawer summaries.
+    hwnd = find_child(pid, 1400)
+    if not hwnd:
+        return ""
+    text = ctypes.create_unicode_buffer(8192)
+    settings_send(hwnd, 0xD, 8192, ctypes.byref(text))
+    return text.value
 
 
 def thread_ids(pid: int) -> list[int]:
@@ -361,8 +375,8 @@ def drag_slider(hwnd: int, frac: float) -> None:
     thumb_r = r.bottom * 0.32
     x = int(thumb_r + frac * (r.right - 2 * thumb_r))
     lp = ((r.bottom // 2) << 16) | (x & 0xFFFF)
-    u.SendMessageW(hwnd, WM_LBUTTONDOWN, 0x0001, lp)
-    u.SendMessageW(hwnd, WM_LBUTTONUP, 0, lp)
+    settings_send(hwnd, WM_LBUTTONDOWN, 0x0001, lp)
+    settings_send(hwnd, WM_LBUTTONUP, 0, lp)
 
 
 def read_cfg() -> dict:
@@ -370,46 +384,9 @@ def read_cfg() -> dict:
 
 
 def check_layout_no_clip_or_overlap(pid: int) -> list[str]:
-    issues = []
+    from _settings_ui import layout_issues
     wins = windows(pid, "MagControlWindow")
-    if not wins:
-        return ["MagControlWindow missing"]
-    parent = wins[0][0]
-    crect = wt.RECT()
-    u.GetClientRect(parent, ctypes.byref(crect))
-    children: list[tuple[int, str, tuple[int, int, int, int]]] = []
-
-    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-    def cb(h, _):
-        if not u.IsWindowVisible(h):
-            return True
-        r = wt.RECT()
-        u.GetWindowRect(h, ctypes.byref(r))
-        tl = wt.POINT(r.left, r.top)
-        br = wt.POINT(r.right, r.bottom)
-        u.ScreenToClient(parent, ctypes.byref(tl))
-        u.ScreenToClient(parent, ctypes.byref(br))
-        cid = u.GetDlgCtrlID(h)
-        txt = ctypes.create_unicode_buffer(128)
-        u.GetWindowTextW(h, txt, 128)
-        rect = (tl.x, tl.y, br.x, br.y)
-        if tl.x < 0 or tl.y < 0 or br.x > crect.right or br.y > crect.bottom:
-            issues.append(f"clipped id={cid} {txt.value!r} rect={rect} client=({crect.right},{crect.bottom})")
-        if br.x <= tl.x or br.y <= tl.y:
-            issues.append(f"empty id={cid} {txt.value!r} rect={rect}")
-        children.append((cid, txt.value, rect))
-        return True
-
-    u.EnumChildWindows(parent, cb, 0)
-    for i in range(len(children)):
-        id_a, txt_a, ra = children[i]
-        for j in range(i + 1, len(children)):
-            id_b, txt_b, rb = children[j]
-            ox = min(ra[2], rb[2]) - max(ra[0], rb[0])
-            oy = min(ra[3], rb[3]) - max(ra[1], rb[1])
-            if ox > 0 and oy > 0:
-                issues.append(f"overlap id={id_a}({txt_a!r}) vs id={id_b}({txt_b!r}) {ox}x{oy}")
-    return issues
+    return layout_issues(wins[0][0]) if wins else ["settings window missing"]
 
 
 def clear_clipboard() -> bool:
@@ -849,7 +826,7 @@ def main() -> int:
                 if not hwnd:
                     return ""
                 b = ctypes.create_unicode_buffer(128)
-                u.SendMessageW(hwnd, WM_GETTEXT, 128, ctypes.byref(b))
+                settings_send(hwnd, WM_GETTEXT, 128, ctypes.byref(b))
                 return b.value
 
             f22 = get_text(find_child(p.pid, ID_HOTKEY_FIRST + 22))
@@ -865,7 +842,7 @@ def main() -> int:
             en_btn = find_child(p.pid, ID_LANG_EN)
             zh_btn = find_child(p.pid, ID_LANG_ZH)
             if en_btn:
-                u.SendMessageW(en_btn, BM_CLICK, 0, 0)
+                settings_send(en_btn, BM_CLICK, 0, 0)
                 time.sleep(0.9)
             en_leftover = [
                 t for t in child_texts(p.pid)
@@ -885,7 +862,7 @@ def main() -> int:
                 original_rect = wt.RECT()
                 u.GetWindowRect(ch, ctypes.byref(original_rect))
                 mmi = MINMAXINFO()
-                u.SendMessageW(ch, WM_GETMINMAXINFO, 0, ctypes.byref(mmi))
+                settings_send(ch, WM_GETMINMAXINFO, 0, ctypes.byref(mmi))
                 min_w = mmi.ptMinTrackSize.x
                 min_h = mmi.ptMinTrackSize.y
                 u.SetWindowPos(ch, None, original_rect.left, original_rect.top,
@@ -896,7 +873,7 @@ def main() -> int:
                 hsi.fMask = 0x17  # SIF_ALL
                 has_h = bool(u.GetScrollInfo(ch, SB_HORZ, ctypes.byref(hsi))) and hsi.nMax > hsi.nPage
                 style_narrow = u.GetWindowLongPtrW(ch, GWL_STYLE)
-                u.SendMessageW(ch, WM_HSCROLL, SB_RIGHT, 0)
+                settings_send(ch, WM_HSCROLL, SB_RIGHT, 0)
                 time.sleep(0.4)
                 quit_btn = find_child(p.pid, ID_QUIT_BTN)
                 right_reachable = False
@@ -921,7 +898,7 @@ def main() -> int:
                 vsi.fMask = 0x17
                 has_v = bool(u.GetScrollInfo(ch, SB_VERT, ctypes.byref(vsi))) and vsi.nMax > vsi.nPage
                 style_short = u.GetWindowLongPtrW(ch, GWL_STYLE)
-                u.SendMessageW(ch, WM_VSCROLL, SB_BOTTOM, 0)
+                settings_send(ch, WM_VSCROLL, SB_BOTTOM, 0)
                 time.sleep(0.4)
                 quit_btn = find_child(p.pid, ID_QUIT_BTN)
                 v_reachable = False
@@ -953,7 +930,7 @@ def main() -> int:
                 )
 
             if zh_btn:
-                u.SendMessageW(zh_btn, BM_CLICK, 0, 0)
+                settings_send(zh_btn, BM_CLICK, 0, 0)
                 time.sleep(0.7)
 
             # Run the real window/layout assertions in isolation. This mode is
@@ -973,10 +950,10 @@ def main() -> int:
             print("\n[2] P0: show_border toggle & Backspace/Delete hotkey unbind")
             border_chk = find_child(p.pid, ID_SHOW_BORDER)
             if border_chk:
-                u.SendMessageW(border_chk, BM_CLICK, 0, 0)
+                settings_send(border_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 b_off = read_cfg().get("show_border") is False
-                u.SendMessageW(border_chk, BM_CLICK, 0, 0)
+                settings_send(border_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 b_on = read_cfg().get("show_border") is True
                 check("show_border checkbox toggles and persists live", b_off and b_on)
@@ -988,9 +965,9 @@ def main() -> int:
             owned_before = owns_hotkey(ca, 0x27)
             gw_edit = find_child(p.pid, ID_HOTKEY_FIRST + ACT_GROW_WIDTH)
             if gw_edit:
-                u.SendMessageW(gw_edit, WM_LBUTTONDOWN, 0x0001, 0)
+                settings_send(gw_edit, WM_LBUTTONDOWN, 0x0001, 0)
                 time.sleep(0.3)
-                u.SendMessageW(gw_edit, WM_KEYDOWN, 0x08, 0)  # VK_BACK
+                settings_send(gw_edit, WM_KEYDOWN, 0x08, 0)  # VK_BACK
                 time.sleep(0.8)
                 gw_cfg = read_cfg().get("hotkeys", {}).get("GrowWidth")
                 gw_txt = get_text(gw_edit)
@@ -1012,13 +989,13 @@ def main() -> int:
             fps_120 = find_child(p.pid, ID_FPS_120)
             fps_60 = find_child(p.pid, ID_FPS_60)
             if fps_follow and fps_120 and fps_60:
-                u.SendMessageW(fps_follow, BM_CLICK, 0, 0)
+                settings_send(fps_follow, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 v_auto = read_cfg().get("target_fps")
-                u.SendMessageW(fps_120, BM_CLICK, 0, 0)
+                settings_send(fps_120, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 v_120 = read_cfg().get("target_fps")
-                u.SendMessageW(fps_60, BM_CLICK, 0, 0)
+                settings_send(fps_60, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 v_60 = read_cfg().get("target_fps")
                 check("target_fps Follow Screen (0) / 120 / 60 buttons persist",
@@ -1032,13 +1009,13 @@ def main() -> int:
             shape_rect = find_child(p.pid, ID_SHAPE_RECT)
             if corner_slider and shape_rounded and shape_rect:
                 en_rect = bool(u.IsWindowEnabled(corner_slider))
-                u.SendMessageW(shape_rounded, BM_CLICK, 0, 0)
+                settings_send(shape_rounded, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 en_round = bool(u.IsWindowEnabled(corner_slider))
                 drag_slider(corner_slider, 0.5)
                 time.sleep(0.7)
                 rad = read_cfg().get("selection_corner_radius_px", -1)
-                u.SendMessageW(shape_rect, BM_CLICK, 0, 0)
+                settings_send(shape_rect, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 check(
                     "corner radius slider gates on RoundedRectangle and persists",
@@ -1149,7 +1126,7 @@ def main() -> int:
                     # Entry 3: Settings footer button (1305) freezes (stays green when source turns blue)
                     # and clicking it again unfreezes (updates to blue).
                     if freeze_btn:
-                        u.SendMessageW(freeze_btn, BM_CLICK, 0, 0)
+                        settings_send(freeze_btn, BM_CLICK, 0, 0)
                         time.sleep(0.8)
                         st_btn_frozen = status_line(p.pid)
                         btn_frozen_ui = ("已冻结" in st_btn_frozen) or ("Frozen" in st_btn_frozen)
@@ -1164,7 +1141,7 @@ def main() -> int:
                             f"ui={btn_frozen_ui} rgb={rgb_frozen_btn}",
                         )
 
-                        u.SendMessageW(freeze_btn, BM_CLICK, 0, 0)
+                        settings_send(freeze_btn, BM_CLICK, 0, 0)
                         time.sleep(0.9)
                         st_btn_live = status_line(p.pid)
                         dib_live_btn = copy_and_read_dib()
@@ -1189,9 +1166,9 @@ def main() -> int:
                     u.PostMessageW(pumps[0][0], WM_COMMAND, CMD_TOGGLE_FREEZE, 0)
                     time.sleep(0.8)
                 if freeze_btn:
-                    u.SendMessageW(freeze_btn, BM_CLICK, 0, 0)
+                    settings_send(freeze_btn, BM_CLICK, 0, 0)
                     time.sleep(0.6)
-                    u.SendMessageW(freeze_btn, BM_CLICK, 0, 0)
+                    settings_send(freeze_btn, BM_CLICK, 0, 0)
                     time.sleep(0.6)
                 skip(
                     "GPU Freeze pixel invariance across hotkey / tray / settings button",
@@ -1245,7 +1222,7 @@ def main() -> int:
                         return valid_dib and reported
 
                     dib_button = (
-                        copy_and_read_dib(lambda: u.SendMessageW(copy_btn, BM_CLICK, 0, 0))
+                        copy_and_read_dib(lambda: settings_send(copy_btn, BM_CLICK, 0, 0))
                         if copy_btn else None
                     )
                     st_button = status_line(p.pid)
@@ -1316,13 +1293,13 @@ def main() -> int:
             cf_con = find_child(p.pid, ID_CFILTER_CONTRAST)
             cf_nor = find_child(p.pid, ID_CFILTER_NORMAL)
             if cf_inv and cf_con and cf_nor:
-                u.SendMessageW(cf_inv, BM_CLICK, 0, 0)
+                settings_send(cf_inv, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 c1 = read_cfg().get("color_filter")
-                u.SendMessageW(cf_con, BM_CLICK, 0, 0)
+                settings_send(cf_con, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 c2 = read_cfg().get("color_filter")
-                u.SendMessageW(cf_nor, BM_CLICK, 0, 0)
+                settings_send(cf_nor, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 c3 = read_cfg().get("color_filter")
                 check("color filter switches Invert / GrayHighContrast / Normal",
@@ -1333,10 +1310,10 @@ def main() -> int:
 
             xhair = find_child(p.pid, ID_SHOW_CROSSHAIR)
             if xhair:
-                u.SendMessageW(xhair, BM_CLICK, 0, 0)
+                settings_send(xhair, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 x_on = read_cfg().get("show_crosshair") is True
-                u.SendMessageW(xhair, BM_CLICK, 0, 0)
+                settings_send(xhair, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 x_off = read_cfg().get("show_crosshair") is False
                 check("centre crosshair checkbox toggles & persists", x_on and x_off)
@@ -1354,13 +1331,13 @@ def main() -> int:
                 fixed_rect = windows(p.pid, "MagOverlayWindow")[0][2]
                 fixed_pos_cfg = read_cfg().get("output_position_px")
 
-                u.SendMessageW(follow_chk, BM_CLICK, 0, 0)
+                settings_send(follow_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 en_with_follow = bool(u.IsWindowEnabled(float_chk))
                 check("Floating Lens checkbox enables only when Follow Cursor is ON",
                       (not en_without_follow) and en_with_follow)
 
-                u.SendMessageW(float_chk, BM_CLICK, 0, 0)
+                settings_send(float_chk, BM_CLICK, 0, 0)
                 time.sleep(0.6)
                 if not cursor_api_ok or not u.SetCursorPos(work.left + 120, work.top + 120):
                     skip("Floating Lens tracks through pass-through and recovers from a work-area edge",
@@ -1373,9 +1350,9 @@ def main() -> int:
                     h_edit = find_child(p.pid, ID_OUT_H)
                     apply_btn = find_child(p.pid, ID_OUT_APPLY)
                     if w_edit and h_edit and apply_btn:
-                        u.SendMessageW(w_edit, 0x000C, 0, ctypes.create_unicode_buffer("400"))
-                        u.SendMessageW(h_edit, 0x000C, 0, ctypes.create_unicode_buffer("300"))
-                        u.SendMessageW(apply_btn, BM_CLICK, 0, 0)
+                        settings_send(w_edit, 0x000C, 0, ctypes.create_unicode_buffer("400"))
+                        settings_send(h_edit, 0x000C, 0, ctypes.create_unicode_buffer("300"))
+                        settings_send(apply_btn, BM_CLICK, 0, 0)
                         time.sleep(0.6)
 
                     u.SetCursorPos(work.left + 120, work.top + 120)
@@ -1507,17 +1484,17 @@ def main() -> int:
 
                     # Restore original window size before verifying lossless fixed-position restore.
                     if w_edit and h_edit and apply_btn:
-                        u.SendMessageW(w_edit, 0x000C, 0, ctypes.create_unicode_buffer(str(orig_sz[0])))
-                        u.SendMessageW(h_edit, 0x000C, 0, ctypes.create_unicode_buffer(str(orig_sz[1])))
-                        u.SendMessageW(apply_btn, BM_CLICK, 0, 0)
+                        settings_send(w_edit, 0x000C, 0, ctypes.create_unicode_buffer(str(orig_sz[0])))
+                        settings_send(h_edit, 0x000C, 0, ctypes.create_unicode_buffer(str(orig_sz[1])))
+                        settings_send(apply_btn, BM_CLICK, 0, 0)
                         time.sleep(0.6)
 
                 # Turn off Floating Lens & Follow Cursor -> fixed position restored
-                u.SendMessageW(float_chk, BM_CLICK, 0, 0)
+                settings_send(float_chk, BM_CLICK, 0, 0)
                 time.sleep(0.7)
                 restored_rect = windows(p.pid, "MagOverlayWindow")[0][2]
                 restored_pos_cfg = read_cfg().get("output_position_px")
-                u.SendMessageW(follow_chk, BM_CLICK, 0, 0)
+                settings_send(follow_chk, BM_CLICK, 0, 0)
                 time.sleep(0.5)
                 check("disabling Floating Lens restores fixed window position losslessly",
                       restored_rect == fixed_rect and restored_pos_cfg == fixed_pos_cfg,
@@ -1528,7 +1505,7 @@ def main() -> int:
             # Enable start_in_pass_through for the cold-start test below
             spt_chk = find_child(p.pid, ID_START_PASS_THROUGH)
             if spt_chk:
-                u.SendMessageW(spt_chk, BM_CLICK, 0, 0)
+                settings_send(spt_chk, BM_CLICK, 0, 0)
                 time.sleep(0.7)
                 check("start_in_pass_through checkbox persists",
                       read_cfg().get("start_in_pass_through") is True)
