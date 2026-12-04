@@ -1,5 +1,11 @@
 # 屏幕放大镜 · Screen Magnifier
 
+> 当前为 **v1.3.0-2A 预览**：浮窗同比例缩放、滚轮策略、源区/冻结漫游、原生右键子菜单、按需渲染与真正 Bicubic 已完成本地验收；2B 设置窗重构/主题尚未开始。下图仍为 v1.2.1 历史截图。
+
+- 可操作态的滚轮默认直接缩放，也可选 Ctrl+滚轮或关闭；穿透态真实点击和滚轮交给底层程序。
+- Shift+左键拖动平移采样区；中键未绑定为快捷键时也可拖动。冻结时临时浏览已冻结屏幕，解冻/关闭清除偏移，不覆盖固定选区。
+- 静态和冻结画面按变化呈现；0fps 可能表示正常节能。Bicubic 使用带边界夹紧的 4×4 Catmull-Rom。
+
 一款面向 Windows 10/11 的轻量级实时屏幕放大工具：在屏幕上框选任意区域（矩形 / 圆形 / 椭圆 / 圆角矩形），以最高 **10×** 实时显示在置顶窗口中，并支持完全鼠标穿透，让底层的游戏、文档或应用照常接收输入。
 
 默认中文界面，内置一键中英文切换。基于 C++20、Win32、D3D11、DXGI Desktop Duplication 与 DirectComposition 构建，零第三方运行库依赖、免安装、单文件绿色便携（仅在用户主动勾选「开机自启」时写入当前用户级 `HKCU\...\Run` 启动项）。
@@ -19,7 +25,7 @@
 - **1×–10× 实时放大与真透明遮罩**：支持矩形、圆形、椭圆、圆角矩形（可可视化调节圆角半径）。遮罩外区域通过 DirectComposition 预乘 Alpha 实现真正透明，而非底色覆盖。
 - **跟随鼠标模式、浮窗随动与指针叠加**：
   - 按 `Ctrl+Alt+F`（或在设置窗、托盘菜单、放大窗右键菜单中切换）开启「跟随鼠标模式」，采样源中心实时跟随光标，退出后无损恢复原固定选区且不污染已保存选区槽位 1–4；固定窗跟随模式下缩放保持窗口尺寸不变。
-  - 勾选「浮窗随动」后，放大窗口贴近光标移动并在贴近屏幕边缘时自动翻转防遮挡；倍率变化时按选区尺寸同步调整浮窗大小；鼠标穿透时继续随动，停靠当前屏幕工作区边缘 0.5 秒即可唤回；关闭后无损恢复固定窗口坐标。
+  - 勾选「浮窗随动」后，放大窗口贴近光标移动并在贴近屏幕边缘时自动翻转防遮挡；倍率变化时以手动尺寸为基准同比例缩放（最多占光标所在显示器工作区的 70%，回降倍率可恢复基准尺寸）；鼠标穿透时继续随动，停靠当前屏幕工作区边缘 0.5 秒即可唤回；关闭后无损恢复固定窗口坐标。
   - 默认在放大画面中叠加真实 Windows 鼠标指针（支持「显示指针」与「放大指针」独立开关），并可选开启空心双色「中心准星」。
 - **画面冻结与一键复制**：
   - 点击底栏「冻结画面」（或右键菜单 / 托盘菜单 / 自定义快捷键）可将覆盖当前选区的全部屏幕纹理深拷贝至显存并定格，同时保存光标快照与琥珀色边框提示；冻结期间仍可拖动缩放窗口、切换形状与滤镜。
@@ -43,7 +49,7 @@
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases) 下载页面所列版本的便携 ZIP，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。当前源码构建的本地包版本为 `1.2.1`，线上发布状态以 Releases 页面为准。
+前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases) 下载页面所列版本的便携 ZIP，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。当前源码构建的本地包版本为 `1.3.0-2A`（2A 核心交互/渲染预览，2B 折叠布局与主题尚未实施），线上发布状态以 Releases 页面为准。
 
 ### 从源码运行
 
@@ -134,7 +140,7 @@ tests/          5965 项核心单元测试与多套真实桌面端到端验收�
 
 ```bash
 python -m pip install ziglang
-./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.2.1.zip
+./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.3.0-2A.zip
 ./build.sh release      # 生成 build/magnifier.exe
 ./build.sh console      # 带控制台的发布版，便于诊断输出
 ./build.sh test         # 构建并运行 5965 项核心检查
@@ -147,7 +153,7 @@ python -m pip install ziglang
 | 产物 | 说明 |
 |---|---|
 | `ScreenMagnifier.exe` | 独立单文件可执行程序（约 1.4 MB），内嵌 7 档图标与 `PerMonitorV2` / `asInvoker` 清单 |
-| `ScreenMagnifier-1.2.1.zip` | 便携分发包（约 0.56 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
+| `ScreenMagnifier-1.3.0-2A.zip` | 便携分发包（约 0.56 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
 
 所有导入 DLL（`d3d11`、`dxgi`、`dcomp`、`gdiplus`、`comctl32`、`kernel32`、UCRT 等）均为 Windows 10/11 系统自带，无需附带额外运行库；`D3DCompile` 在运行时从 `d3dcompiler_47.dll` 动态加载。设置环境变量 `MAG_DIAG=1` 可在状态栏附加内部帧计数与桌面几何诊断信息。
 
@@ -158,6 +164,7 @@ python -m pip install ziglang
 ```bash
 ./build.sh test                                      # 5965 项核心领域单元测试
 python tests/verify_v120.py --require-live-desktop   # v1.2.0 全量验收（布局/双轴滚动/解绑/冻结像素/CF_DIB/浮窗）
+python tests/verify_v130.py --require-live-desktop   # 2A 行为与像素验收（自动隔离 APPDATA）
 python tests/verify_v121.py --require-live-desktop   # v1.2.1 修复验收（边框像素/拖边锚点/按钮/录键/托盘恢复/单实例）
 python tests/verify_v110.py --require-live-cursor    # v1.1.0 快捷键、跟随鼠标、指针叠加与自启/静默启动
 python tests/verify_multimonitor.py --require-pixels # 非对称多屏框选、空洞吸附、270° 旋转与跨屏接缝像素比对
@@ -174,6 +181,12 @@ python tools/check_resources.py dist/ScreenMagnifier.exe # 校验嵌入图标与
 ```
 
 更多版本验收记录与演进细节见 [docs/STATUS.md](docs/STATUS.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
+
+### v1.3.0-2A 实测（2026-12-04）
+
+最终二进制通过 14 项活动桌面门禁、6144 项核心检查、56 项 2A 专项检查与 22 项运行时检查。双屏 Point 像素误差为 0.00，Bicubic 的 4×/8× 独立参考比对最大通道误差均为 1。
+
+同一受控场景三轮对照中，静态单核 CPU 中位数从 5.85% 降至 0.78%，冻结从 4.29% 降至 1.17%；动态约 55.56fps。动态 CPU 存在 3.52%–11.72% 的采样波动，不能保证每轮都低于 10%；最后一轮单次性能检查全部通过。完整采样范围、失败记录及测试条件见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
 
 ### 性能基线实测（开发机参考）
 

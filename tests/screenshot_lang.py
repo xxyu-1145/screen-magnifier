@@ -3,6 +3,8 @@
 Verifies the language switch end to end: the button, the retranslation of every
 control, and the persisted setting.
 """
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json

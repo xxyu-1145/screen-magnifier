@@ -80,6 +80,7 @@ enum : int {
     kIdEdgeDwellMs = 1203,
     kIdFollowCursor = 1204,
     kIdFloatingLens = 1205,
+    kIdWheelFirst = 1206,
     kIdFilterFirst = 1210,
     kIdFpsFirst = 1214,
     kIdExcludeCapture = 1220,
@@ -798,6 +799,8 @@ struct ControlWindow::Impl {
     HWND strict{nullptr};
     HWND follow_cursor{nullptr};
     HWND floating_lens{nullptr};
+    HWND wheel_caption{nullptr};
+    HWND wheel_btn[3]{};
     HWND dwell_check{nullptr};
     HWND dwell_ms{nullptr};
     HWND dwell_unit{nullptr};
@@ -1065,6 +1068,10 @@ void ControlWindow::build_controls() {
     s.strict = ownerdraw(tr(Str::StrictCompat), kIdStrictCompat, ButtonKind::Checkbox);
     s.follow_cursor = ownerdraw(tr(Str::FollowCursor), kIdFollowCursor, ButtonKind::Checkbox);
     s.floating_lens = ownerdraw(tr(Str::FloatingLens), kIdFloatingLens, ButtonKind::Checkbox);
+    s.wheel_caption = make(L"STATIC", tr(Str::WheelZoomLabel), base, 0, kIdLabel);
+    const Str wheel_labels[] = {Str::WheelZoomDirect, Str::WheelZoomCtrl, Str::WheelZoomOff};
+    for (int i = 0; i < 3; ++i)
+        s.wheel_btn[i] = ownerdraw(tr(wheel_labels[i]), kIdWheelFirst+i, ButtonKind::Segment);
     s.dwell_check = ownerdraw(tr(Str::EdgeDwell), kIdEdgeDwellEnable, ButtonKind::Checkbox);
     s.dwell_ms = make(L"EDIT", L"500", edit | ES_NUMBER, edit_ex, kIdEdgeDwellMs);
     s.dwell_unit = make(L"STATIC", tr(Str::EdgeDwellUnit), base, 0, kIdLabel);
@@ -1143,6 +1150,7 @@ void ControlWindow::build_controls() {
         }
     }
     for (int i = 0; i < 3; ++i) {
+        SetWindowSubclass(s.wheel_btn[i], &button_subclass, 1, reinterpret_cast<DWORD_PTR>(this));
         if (s.cfilter_btn[i]) {
             SetWindowSubclass(s.cfilter_btn[i], &button_subclass, 1,
                               reinterpret_cast<DWORD_PTR>(this));
@@ -1278,7 +1286,7 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     const int h_zoom = field_h + slider_h + gap + preset_h + gap + field_h + 2 * card_pad;
     const int h_shape = title_h + seg_h + gap + row + gap + slider_h + 2 * card_pad;
     const int h_output = title_h + 2 * row + 2 * slider_h + 3 * gap + 2 * card_pad;
-    const int h_act = title_h + 3 * row + 2 * gap + 2 * card_pad;
+    const int h_act = title_h + 4 * row + 3 * gap + 2 * card_pad;
     const int h_rnd = title_h + 7 * row + 6 * gap + 2 * card_pad;
     const int h_startup = title_h + 2 * row + gap + 2 * card_pad;
     const int h_hk1 = title_h + hk1_rows * hk_row + 2 * card_pad;
@@ -1503,6 +1511,12 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         const int half_w = (iw - gap) / 2;
         place(s.follow_cursor, in.left, cy, half_w, row);
         place(s.floating_lens, in.left + half_w + gap, cy, iw - half_w - gap, row);
+        cy += row + gap;
+        const int label_w = scaled(58, dpi);
+        const int wheel_w = (iw-label_w-3*gap)/3;
+        place(s.wheel_caption, in.left, cy, label_w, row);
+        for (int i = 0; i < 3; ++i)
+            place(s.wheel_btn[i], in.left+label_w+gap+i*(wheel_w+gap), cy, wheel_w, row);
         cy += row + gap;
         const int dwell_chk_w = scaled(112, dpi);
         const int dwell_w = scaled(64, dpi);
@@ -1795,6 +1809,8 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                     checked = cfg_.scale_filter == kFilterOrder[id - kIdFilterFirst];
                 } else if (id >= kIdFpsFirst && id < kIdFpsFirst + 4) {
                     checked = cfg_.target_fps == kFpsPresets[id - kIdFpsFirst];
+                } else if (id >= kIdWheelFirst && id < kIdWheelFirst+3) {
+                    checked = static_cast<int>(cfg_.overlay_wheel_zoom) == id-kIdWheelFirst;
                 } else if (id >= kIdColorFilterFirst && id < kIdColorFilterFirst + 3) {
                     checked = cfg_.color_filter == kColorFilterOrder[id - kIdColorFilterFirst];
                 } else if (id >= kIdLangFirst && id < kIdLangFirst + 2) {
@@ -1819,7 +1835,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                                control == s.act_caption || control == s.rnd_caption ||
                                control == s.startup_caption ||
                                control == s.filter_caption || control == s.fps_caption ||
-                               control == s.cfilter_caption || control == s.corner_caption ||
+                               control == s.cfilter_caption || control == s.wheel_caption || control == s.corner_caption ||
                                control == s.corner_value || control == s.opacity_caption ||
                                control == s.opacity_value || control == s.dwell_unit;
             COLORREF colour = muted ? RGB(0x68, 0x71, 0x82) : RGB(0x1B, 0x20, 0x2B);
@@ -2191,6 +2207,12 @@ void ControlWindow::on_command(int control_id, int notify_code) {
         if (callbacks_.on_filter_changed) {
             callbacks_.on_filter_changed(kFilterOrder[control_id - kIdFilterFirst]);
         }
+        return;
+    }
+
+    if (control_id >= kIdWheelFirst && control_id < kIdWheelFirst+3) {
+        if (callbacks_.on_wheel_zoom_changed)
+            callbacks_.on_wheel_zoom_changed(static_cast<WheelZoomMode>(control_id-kIdWheelFirst));
         return;
     }
 
@@ -2641,6 +2663,10 @@ void ControlWindow::retranslate() {
     set_text(s.strict, tr(Str::StrictCompat));
     set_text(s.follow_cursor, tr(Str::FollowCursor));
     set_text(s.floating_lens, tr(Str::FloatingLens));
+    set_text(s.wheel_caption, tr(Str::WheelZoomLabel));
+    set_text(s.wheel_btn[0], tr(Str::WheelZoomDirect));
+    set_text(s.wheel_btn[1], tr(Str::WheelZoomCtrl));
+    set_text(s.wheel_btn[2], tr(Str::WheelZoomOff));
     set_text(s.dwell_check, tr(Str::EdgeDwell));
     set_text(s.dwell_unit, tr(Str::EdgeDwellUnit));
     set_text(s.filter_caption, tr(Str::Filter));
@@ -2851,6 +2877,9 @@ void ControlWindow::sync(const AppConfig& cfg, InteractionState state, const Ren
     }
     if (!have_previous || previous.target_fps != cfg_.target_fps) {
         for (int i = 0; i < 4; ++i) InvalidateRect(s.fps_btn[i], nullptr, FALSE);
+    }
+    if (!have_previous || previous.overlay_wheel_zoom != cfg_.overlay_wheel_zoom) {
+        for (HWND button : s.wheel_btn) InvalidateRect(button, nullptr, FALSE);
     }
     if (!have_previous || previous.color_filter != cfg_.color_filter) {
         for (int i = 0; i < 3; ++i) InvalidateRect(s.cfilter_btn[i], nullptr, FALSE);

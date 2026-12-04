@@ -1,6 +1,29 @@
 # Status
 
-_Last updated: 2026-12-03 (v1.2.1 fixes implemented and verified locally; CPU sampling variation and a test configuration-restoration incident recorded below.)_
+_Last updated: 2026-12-04 (stage 2A locally verified; performance variability recorded; stage 2B not started.)_
+
+## v1.3.0-2A preview — local acceptance complete (2026-12-04)
+
+Stage 2A implements P1-0 / P1-3 / P1-4 / P1-5 in the living [improvement plan](IMPROVEMENT_PLAN.md). Stage 2B (folding layout, themes and explanatory tooltips) has not started. No commit, push or online release was performed in this task.
+
+- Floating zoom scales from the last manual size/factor, caps proportionally at 70% of the cursor monitor work area, and retains the fixed position and uncapped reference.
+- Direct/Ctrl/off wheel policy persists; high-resolution wheel deltas accumulate. Shift-drag and an unbound middle button pan the source; frozen navigation is transient. Native context menus expose picking, floating mode, presets and filters.
+- Real cross-process click/wheel tests exposed the old HTTRANSPARENT-only limitation. Temporary layered+transparent native styles preserve the DirectComposition visual while routing input to the underlying application; interactive mode removes the styles.
+- On-demand presentation tracks snapshots, source damage, parameters, cursor, client size, recovery and clipboard requests. DXGI dirty/move metadata is accumulated across unconsumed frames; unknown or rotated nonempty metadata remains conservative. Static 0fps is valid; stage/heartbeat and controlled changing-scene tests detect stalls.
+- Bicubic is a true separable 4×4 Catmull-Rom kernel with per-tap half-texel clamping; Auto, Point and Bilinear keep their previous paths.
+- Every standalone app acceptance/performance harness now imports `_test_profile.py` before resolving configuration. Real APPDATA is not a test fixture. The historical v1.2.1 configuration-loss incident below remains unresolved; this work does not claim to recover it.
+
+The final version uses an 8ms live wait to retain capture/composition headroom: its 60Hz dynamic rate is 55.20–55.86fps in three paired runs. CPU medians before/after demand rendering are static 5.85%/0.78%, frozen 4.29%/1.17%, dynamic 6.64%/9.76%. Static and frozen scenes presented no duplicate frames in those three runs. Dynamic CPU is variable (3.52–11.72% after; one sample failed the 10% gate), so this is a median-budget result, not a claim that every sample passed or dynamic CPU improved.
+
+The final binary (`4704876056de9018927729912931459e94af6aa659448f9daae8a6a7ed6fc24f`) passed all 14 acceptance gates, each tied to that same hash in `build/v130-validation/gates.json`. It also passed 6144 core checks and resource validation. Coverage includes package launch, real drag/typing and preset edits, visual 5/5, multi-monitor Point/Bicubic on the 270-degree secondary and seam, v110/v120/v121, stage 2A 56/56 with no skipped checks, runtime 22/22, picker, 15 show/hide stress cycles with topology broadcast, and current landscape rotation (diff 0.00). Point seam errors remain 0.00; Bicubic secondary/seam mean errors are 0.74/1.05. The independent 4x/8x cubic reference comparison has mean channel errors 0.047/0.016 and maximum error 1, with GPU times 0.175/0.039ms.
+
+The final single performance run passed all seven checks: static/frozen/dynamic CPU 1.56%/0.00%/5.47%, dynamic 55.5fps, idle/off working set 44.8/3.2MB. That static run still presented about 5fps; conservative damage regions can produce some redraws, so zero presentation is not promised for every static scene. The earlier 11.72% dynamic CPU sample remains part of the evidence.
+
+An earlier real-input run failed drag/typing/cursor restoration while `SetCursorPos` returned FALSE (thread/input desktop Default; foreground Mem Reduct). Once desktop input was available again, every remaining gate passed, including physical cross-process click/wheel forwarding and cursor/clipboard restoration. The failed run is preserved as `features-input-denied-final-build.log`; it is not counted as a pass.
+
+The local EXE is 1,447,424 bytes and ZIP is 592,269 bytes; build/dist/archive executables match byte for byte. The user's real config hash still matches the value recorded before these gates. Package naming uses `1.3.0-2A` explicitly to avoid claiming the unfinished full v1.3.0 release.
+
+The isolated ZH/EN settings screenshots were also inspected. The new wheel controls are readable in both languages, but some existing English labels still ellipsize (Restore defaults, Rectangle, Launch at startup). Earlier layout assertions checked control bounds, not full text visibility; the planned 2B layout remains necessary.
 
 ## v1.2.1 — local verified build (2026-12-03)
 
@@ -42,7 +65,7 @@ The multi-monitor harness twice crashed in Python 3.14 / Tcl while destroying a 
 
 **Configuration-restoration incident remains unresolved:** the early native harness crash bypassed `finally`; a later rerun overwrote the crash's recovery backup. The real `%APPDATA%\Magnifier\config.json` was replaced by test settings (including selection `[-140,590,140,790]`, factor 2× and output 560×400). The task-start configuration has not been recovered. A copy of the remaining state is saved at `build/v121-validation/config-before-isolated-runs.json`. Subsequent runs use an isolated `APPDATA` and verify the real file is unchanged; `verify_multimonitor.py` now refuses to overwrite an existing `.json.multimon_bak` and that guard was exercised with byte-for-byte checks. Successful restoration messages from later isolated runs do not prove restoration of the lost task-start configuration.
 
-D-1 / D-2 / D-3 are finalized in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md). v1.3.0 and Backlog work have not started yet. The detailed changes, reuse decisions and per-item evidence are in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
+At the v1.2.1 checkpoint, D-1 / D-2 / D-3 were finalized and v1.3.0 had not started. Current stage 2A progress is recorded above; detailed changes, reuse decisions and per-item evidence are in [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md).
 
 ## v1.2.0 baseline history
 

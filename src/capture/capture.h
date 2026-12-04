@@ -43,6 +43,10 @@ struct GpuFrame {
     // Monotonic counter so the consumer can tell a repeat from a new frame.
     std::uint64_t frame_index{0};
     bool valid{false};
+    // Union of desktop-pixel changes since this consumer's previous acquire.
+    // Unknown metadata must conservatively invalidate the whole output.
+    RectPx damage_rect_px{};
+    bool damage_known{false};
 };
 
 class ICaptureBackend {

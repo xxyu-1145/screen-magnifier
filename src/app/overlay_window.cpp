@@ -40,9 +40,8 @@ constexpr wchar_t kWindowClass[] = L"MagOverlayWindow";
 // wide keep clamp_into() a no-op instead of collapsing every rect to the origin.
 constexpr Px kFallbackDesktopExtent = 1000000;
 
-// WS_EX_NOREDIRECTIONBITMAP hands the redirection surface to DirectComposition,
-// which is mutually exclusive with WS_EX_LAYERED; adding it would blank the
-// magnified content.
+// DirectComposition owns the visual surface. The layered input style is added
+// only for pass-through, with native alpha 255 (opacity stays in the shader).
 constexpr DWORD kOverlayExStyle =
     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
 constexpr DWORD kOverlayStyle = WS_POPUP;
@@ -180,6 +179,7 @@ void OverlayWindow::create(HINSTANCE instance, Callbacks callbacks) {
 
 void OverlayWindow::destroy() noexcept {
     if (hwnd_ != nullptr) {
+        panning_ = false;
         if (GetCapture() == hwnd_) ReleaseCapture();
         dragging_ = false;
         dragging_resize_ = false;
@@ -202,6 +202,8 @@ void OverlayWindow::show() noexcept {
 
 void OverlayWindow::hide() noexcept {
     if (hwnd_ == nullptr) return;
+    panning_ = false;
+    wheel_delta_accum_ = 0;
     // Dropped without callbacks: hide() is noexcept and the state machine
     // already knows the gesture ended.
     if (GetCapture() == hwnd_) ReleaseCapture();
@@ -210,6 +212,9 @@ void OverlayWindow::hide() noexcept {
     active_handle_ = ResizeHandle::None;
     tracking_mouse_ = false;
     ShowWindow(hwnd_, SW_HIDE);
+    // Drop the temporary input style before DirectComposition tears down its
+    // target. Toggling it on a hidden window can disrupt queued WM_TIMERs.
+    apply_native_transparency(false);
 }
 
 void OverlayWindow::apply_geometry(const RectPx& window_rect_px) {
@@ -248,6 +253,15 @@ void OverlayWindow::set_hit_test_transparent(bool transparent) {
                                 "OverlayWindow::set_hit_test_transparent: no window");
     }
     transparent_.store(transparent, std::memory_order_relaxed);
+    if (transparent) {
+        wheel_delta_accum_ = 0;
+        if (panning_) end_pan();
+    }
+
+    // HTTRANSPARENT alone only searches this UI thread's windows. Real input
+    // must also pass to OTHER processes. The native layered+transparent pair
+    // does that; NOREDIRECTIONBITMAP retains the DirectComposition pixels.
+    apply_native_transparency(transparent && IsWindowVisible(hwnd_));
 
     // WM_NCHITTEST reads the flag on every mouse move, so all that is left is
     // to repaint the frame. The window is never hidden while transparent.
@@ -256,6 +270,18 @@ void OverlayWindow::set_hit_test_transparent(bool transparent) {
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
                                 "OverlayWindow::set_hit_test_transparent: invalidate failed");
     }
+}
+
+void OverlayWindow::apply_native_transparency(bool enable) noexcept {
+    if (!hwnd_) return;
+    const LONG_PTR before = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    const LONG_PTR flags = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    const LONG_PTR after = enable ? before | flags : before & ~flags;
+    if (after == before) return;
+    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, after);
+    if (enable) SetLayeredWindowAttributes(hwnd_, 0, 255, LWA_ALPHA);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 void OverlayWindow::show_edge_hint() noexcept {
@@ -322,7 +348,8 @@ ResizeHandle OverlayWindow::hit_test_border(PointPx client_px) const {
 }
 
 void OverlayWindow::begin_drag(PointPx cursor, bool from_caption) {
-    if (hwnd_ == nullptr || dragging_) return;
+    if (hwnd_ == nullptr || is_dragging() || transparent_.load()) return;
+    wheel_delta_accum_ = 0;
 
     // The state machine leaves EdgeArmed on any press over the window.
     if (callbacks_.on_interaction) callbacks_.on_interaction();
@@ -390,6 +417,22 @@ void OverlayWindow::end_drag() {
     }
 }
 
+void OverlayWindow::begin_pan(PointPx cursor, bool middle) {
+    if (hwnd_ == nullptr || is_dragging() || transparent_.load() || !callbacks_.on_pan_begin) return;
+    if (callbacks_.on_interaction) callbacks_.on_interaction();
+    if (!callbacks_.on_pan_begin(cursor, middle)) return;
+    panning_ = true;
+    wheel_delta_accum_ = 0;
+    SetCapture(hwnd_);
+}
+
+void OverlayWindow::end_pan() {
+    if (!panning_) return;
+    panning_ = false;
+    if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
+    if (callbacks_.on_pan_end) callbacks_.on_pan_end();
+}
+
 LRESULT CALLBACK OverlayWindow::wnd_proc_thunk(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     OverlayWindow* self =
         reinterpret_cast<OverlayWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -424,6 +467,10 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_SETCURSOR: {
+            if (panning_) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
             const ResizeHandle handle =
                 dragging_ ? (dragging_resize_ ? active_handle_ : ResizeHandle::Move)
                           : handle_from_ht(LOWORD(lp));
@@ -433,15 +480,24 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_LBUTTONDOWN:
-        case WM_NCLBUTTONDOWN: {
+        case WM_NCLBUTTONDOWN:
+        case WM_MBUTTONDOWN:
+        case WM_NCMBUTTONDOWN: {
             // A hit-test code other than HTCLIENT makes Windows deliver the
             // press as a non-client message, which carries screen coordinates.
             POINT screen{coord_x(lp), coord_y(lp)};
             POINT client = screen;
-            if (msg == WM_LBUTTONDOWN) {
+            if (msg == WM_LBUTTONDOWN || msg == WM_MBUTTONDOWN) {
                 if (!ClientToScreen(hwnd, &screen)) break;
             } else {
                 if (!ScreenToClient(hwnd, &client)) break;
+            }
+            const bool middle = msg == WM_MBUTTONDOWN || msg == WM_NCMBUTTONDOWN;
+            const bool shift = msg == WM_LBUTTONDOWN ? (wp & MK_SHIFT) != 0
+                                                    : (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (middle || shift) {
+                begin_pan({screen.x, screen.y}, middle);
+                return 0;
             }
             const ResizeHandle handle = hit_test_border(PointPx{client.x, client.y});
             active_handle_ = handle;
@@ -459,7 +515,11 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 tme.hwndTrack = hwnd;
                 tracking_mouse_ = TrackMouseEvent(&tme) != FALSE;
             }
-            if (dragging_) {
+            if (panning_) {
+                POINT screen{coord_x(lp), coord_y(lp)};
+                if (ClientToScreen(hwnd, &screen) && callbacks_.on_pan_update)
+                    callbacks_.on_pan_update({screen.x, screen.y});
+            } else if (dragging_) {
                 POINT screen{coord_x(lp), coord_y(lp)};
                 if (ClientToScreen(hwnd, &screen)) {
                     // Mouse-message flags describe the modifier at this move,
@@ -477,15 +537,26 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_LBUTTONUP:
         case WM_NCLBUTTONUP:
+        case WM_MBUTTONUP:
+        case WM_NCMBUTTONUP:
+            if (panning_) { end_pan(); return 0; }
             if (dragging_) {
                 end_drag();
                 return 0;
             }
             break;
 
+        case WM_MOUSEWHEEL: {
+            if (transparent_.load() || is_dragging()) { wheel_delta_accum_ = 0; return 0; }
+            const int steps = wheel_zoom_steps(wheel_zoom_mode_, (wp & MK_CONTROL) != 0,
+                static_cast<short>(HIWORD(wp)), wheel_delta_accum_);
+            if (steps && callbacks_.on_wheel_zoom) callbacks_.on_wheel_zoom(steps);
+            return 0;
+        }
+
         case WM_RBUTTONUP:
         case WM_NCRBUTTONUP: {
-            if (!dragging_ && !transparent_.load(std::memory_order_relaxed) &&
+            if (!is_dragging() && !transparent_.load(std::memory_order_relaxed) &&
                 callbacks_.on_context_menu) {
                 POINT screen{coord_x(lp), coord_y(lp)};
                 if (msg == WM_RBUTTONUP && !ClientToScreen(hwnd, &screen)) break;
@@ -496,6 +567,7 @@ LRESULT OverlayWindow::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_CAPTURECHANGED:
+            if (panning_ && reinterpret_cast<HWND>(lp) != hwnd) end_pan();
             if (dragging_ && reinterpret_cast<HWND>(lp) != hwnd) end_drag();
             break;
 

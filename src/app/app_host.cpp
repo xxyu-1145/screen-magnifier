@@ -225,7 +225,7 @@ LRESULT CALLBACK AppHost::pump_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, 
         }
         if (message == WM_COMMAND) {
             const unsigned cmd = static_cast<unsigned>(LOWORD(wparam));
-            if (cmd >= TrayIcon::CmdToggle && cmd <= TrayIcon::CmdCopyMagnified) {
+            if (cmd >= TrayIcon::CmdToggle && cmd <= TrayIcon::CmdLast) {
                 g_host->handle_command(cmd);
                 return 0;
             }
@@ -358,6 +358,7 @@ bool AppHost::initialize(bool start_minimized_cli) {
     magnifier_->set(MagnificationConfig{config_.factor_q16, config_.output_size_px,
                                         config_.keep_aspect_ratio});
     magnifier_->set_presets(config_.presets);
+    refresh_floating_reference();
     if (config_.output_position_auto) {
         // The middle of the screen, not the middle of whichever monitor the
         // selection happens to sit on: that is what a user means by the centre.
@@ -433,7 +434,7 @@ bool AppHost::initialize(bool start_minimized_cli) {
             // Preserve the fixed-window position while resizing a docked lens.
             MagnificationConfig cfg = magnifier_->current();
             cfg.output_size_px = size_of(next);
-            magnifier_->set(cfg);
+            magnifier_->set(cfg, true);
             floating_docked_rect_ = next;
         } else {
             magnifier_->set_output_rect(next);
@@ -443,7 +444,7 @@ bool AppHost::initialize(bool start_minimized_cli) {
         apply_geometry_to_window();
         publish_snapshot();
     };
-    overlay_cbs.on_resize_end = [this] { save_config(); };
+    overlay_cbs.on_resize_end = [this] { refresh_floating_reference(); save_config(); };
 
     overlay_cbs.on_client_size_changed = [this](SizePx size) {
         if (render_) render_->notify_client_size(size);
@@ -455,15 +456,56 @@ bool AppHost::initialize(bool start_minimized_cli) {
     };
     overlay_cbs.on_position_changed = [this](PointPx) { apply_geometry_to_window(); };
     overlay_cbs.on_context_menu = [this](PointPx screen_px) {
+        tray_.set_overlay_options(config_);
         tray_.set_pass_through_checked(fsm_ && fsm_->state() == InteractionState::PassThrough);
         tray_.set_follow_cursor_checked(config_.follow_cursor);
         tray_.set_frozen_checked(frozen_);
         const unsigned cmd = tray_.show_overlay_menu(screen_px.x, screen_px.y);
         if (cmd != 0) handle_command(cmd);
     };
+    overlay_cbs.on_wheel_zoom = [this](int steps) { step_factor(steps); };
+    struct PanState { PointPx cursor; SelectionConfig selection; bool frozen; std::vector<RectPx> monitors; };
+    auto pan = std::make_shared<PanState>();
+    overlay_cbs.on_pan_begin = [this, pan](PointPx cursor, bool middle) {
+        if (!fsm_ || fsm_->state() == InteractionState::Off || (config_.follow_cursor && !frozen_)) return false;
+        if (middle && std::any_of(config_.hotkeys.begin(), config_.hotkeys.end(),
+            [](const HotkeyChord& c) { return c.virtual_key == VK_MBUTTON; })) return false;
+        if (frozen_ && (!render_ || !render_->is_frozen())) return false;
+        pan->monitors = frozen_ ? render_->frozen_monitor_rects() : monitor_rects();
+        if (pan->monitors.empty()) return false;
+        pan->cursor = cursor;
+        pan->selection = active_selection_for_render();
+        pan->frozen = frozen_;
+        return true;
+    };
+    overlay_cbs.on_pan_update = [this, pan](PointPx cursor) {
+        if (pan->frozen != frozen_) return;
+        auto sel = pan->selection;
+        RectPx aperture = sel.bounds_px;
+        if (frozen_) {
+            const auto view = compute_viewport(sel, magnifier_->current()).src_sub_rect_px;
+            aperture = {sel.bounds_px.left+view.left, sel.bounds_px.top+view.top,
+                        sel.bounds_px.left+view.right, sel.bounds_px.top+view.bottom};
+        }
+        const RectPx moved = pan_source_rect(aperture,
+            {cursor.x-pan->cursor.x, cursor.y-pan->cursor.y}, magnifier_->current().factor_q16, pan->monitors);
+        const Px dx = moved.left-aperture.left, dy = moved.top-aperture.top;
+        sel.bounds_px = {sel.bounds_px.left+dx, sel.bounds_px.top+dy,
+                         sel.bounds_px.right+dx, sel.bounds_px.bottom+dy};
+        if (frozen_ && frozen_selection_) {
+            frozen_pan_offset_px_ = {sel.bounds_px.left-frozen_selection_->bounds_px.left,
+                                     sel.bounds_px.top-frozen_selection_->bounds_px.top};
+        } else {
+            selection_->set(sel);
+        }
+        publish_snapshot();
+        ui_dirty_ = true;
+    };
+    overlay_cbs.on_pan_end = [this] { if (!frozen_) save_config(); };
 
     try {
         overlay_.create(instance_, std::move(overlay_cbs));
+        overlay_.set_wheel_zoom_mode(config_.overlay_wheel_zoom);
     } catch (const std::exception& ex) {
         last_error_ = std::string("overlay window creation failed: ") + ex.what();
         return false;
@@ -522,6 +564,12 @@ bool AppHost::initialize(bool start_minimized_cli) {
     ui.on_selection_slot = [this](int index) { recall_selection_slot(index); };
     ui.on_save_selection = [this] { save_selection_slot(); };
     ui.on_factor_changed = [this](Q16 factor) { set_factor(factor); };
+    ui.on_wheel_zoom_changed = [this](WheelZoomMode mode) {
+        config_.overlay_wheel_zoom = mode;
+        overlay_.set_wheel_zoom_mode(mode);
+        save_config();
+        ui_dirty_ = true;
+    };
     ui.on_presets_changed = [this](const std::array<Q16, kPresetCount>& presets) {
         config_.presets = presets;
         // The controller holds its own copy, which is what the preset hotkeys
@@ -999,32 +1047,30 @@ void AppHost::handle_hotkey(HotkeyAction action) {
             const auto index = static_cast<std::size_t>(action) -
                                static_cast<std::size_t>(HotkeyAction::Preset1);
             try {
-                config_.factor_q16 = magnifier_->select_preset(index);
-                if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
-                    magnifier_->fit_output_to_selection(selection_->current());
-                }
-                config_.output_size_px = magnifier_->current().output_size_px;
-                apply_geometry_to_window();
-                publish_snapshot();
-                // Persisted like any other zoom change: a preset the user chose
-                // should still be in force next time.
-                save_config();
-                ui_dirty_ = true;
+                set_factor(config_.presets[index]);
             } catch (const std::out_of_range&) {
             }
             break;
         }
         case HotkeyAction::GrowWidth:
-            magnifier_->step_output_size(resize_step, 0);
+            magnifier_->step_output_size(resize_step, 0, config_.follow_cursor && config_.follow_cursor_floating);
+            refresh_floating_reference();
+            save_config();
             break;
         case HotkeyAction::ShrinkWidth:
-            magnifier_->step_output_size(-resize_step, 0);
+            magnifier_->step_output_size(-resize_step, 0, config_.follow_cursor && config_.follow_cursor_floating);
+            refresh_floating_reference();
+            save_config();
             break;
         case HotkeyAction::GrowHeight:
-            magnifier_->step_output_size(0, resize_step);
+            magnifier_->step_output_size(0, resize_step, config_.follow_cursor && config_.follow_cursor_floating);
+            refresh_floating_reference();
+            save_config();
             break;
         case HotkeyAction::ShrinkHeight:
-            magnifier_->step_output_size(0, -resize_step);
+            magnifier_->step_output_size(0, -resize_step, config_.follow_cursor && config_.follow_cursor_floating);
+            refresh_floating_reference();
+            save_config();
             break;
         case HotkeyAction::ResetSelection:
             reset_selection();
@@ -1062,7 +1108,21 @@ void AppHost::handle_hotkey(HotkeyAction action) {
 }
 
 void AppHost::handle_command(unsigned command) {
+    if (command >= TrayIcon::CmdPreset1 && command <= TrayIcon::CmdPreset4) {
+        set_factor(config_.presets[command-TrayIcon::CmdPreset1]);
+        return;
+    }
+    if (command >= TrayIcon::CmdColorNormal && command <= TrayIcon::CmdColorContrast) {
+        set_color_filter(static_cast<ColorFilter>(command-TrayIcon::CmdColorNormal));
+        return;
+    }
     switch (command) {
+        case TrayIcon::CmdToggleFloating: {
+            const bool enable = !(config_.follow_cursor && config_.follow_cursor_floating);
+            if (enable && !config_.follow_cursor) set_follow_cursor(true, false);
+            set_follow_cursor_floating(enable);
+            break;
+        }
         case TrayIcon::CmdToggle: toggle_magnifier(); break;
         case TrayIcon::CmdPickRegion: open_picker(); break;
         case TrayIcon::CmdTogglePassThrough:
@@ -1084,6 +1144,8 @@ void AppHost::handle_command(unsigned command) {
             break;
         case TrayIcon::CmdReloadConfig:
             load_config_or_defaults();
+            overlay_.set_wheel_zoom_mode(config_.overlay_wheel_zoom);
+            refresh_floating_reference();
             if (!config_.follow_cursor || !config_.follow_cursor_floating) {
                 floating_docked_rect_.reset();
             }
@@ -1181,6 +1243,7 @@ void AppHost::set_pass_through(bool enable) {
 
 void AppHost::set_follow_cursor(bool enable, bool persist) {
     config_.follow_cursor = enable;
+    refresh_floating_reference();
     if (enable) {
         POINT raw{};
         if (::GetCursorPos(&raw) != FALSE) {
@@ -1201,6 +1264,7 @@ void AppHost::set_follow_cursor(bool enable, bool persist) {
 
 void AppHost::set_follow_cursor_floating(bool enable) {
     config_.follow_cursor_floating = enable;
+    refresh_floating_reference();
     if (enable && config_.follow_cursor) {
         POINT raw{};
         if (::GetCursorPos(&raw) != FALSE) {
@@ -1256,9 +1320,18 @@ void AppHost::set_frozen(bool enable) {
     if (enable && config_.follow_cursor && config_.follow_cursor_floating) {
         floating_docked_rect_ = overlay_.window_rect_px();
     }
+    // Capture the current follow centre before pausing cursor tracking. Frozen
+    // navigation is transient and never mutates the saved fixed selection.
+    if (enable) {
+        frozen_selection_ = active_selection_for_render();
+    } else {
+        frozen_selection_.reset();
+    }
     frozen_ = enable;
+    frozen_pan_offset_px_ = {};
     tray_.set_frozen_checked(enable);
     if (render_) render_->set_frozen(enable);
+    publish_snapshot();
     if (!enable && floating_lens_active()) {
         POINT raw{};
         if (::GetCursorPos(&raw) != FALSE) {
@@ -1436,6 +1509,15 @@ void AppHost::sync_cursor_tracking() {
 SelectionConfig AppHost::active_selection_for_render() const {
     if (!selection_) return SelectionConfig{};
     const SelectionConfig fixed = selection_->current();
+    if (frozen_ && frozen_selection_) {
+        auto sel = *frozen_selection_;
+        const auto b = sel.bounds_px;
+        sel.bounds_px = {b.left+frozen_pan_offset_px_.x, b.top+frozen_pan_offset_px_.y,
+                         b.right+frozen_pan_offset_px_.x, b.bottom+frozen_pan_offset_px_.y};
+        sel.shape = fixed.shape;
+        sel.corner_radius_px = fixed.corner_radius_px;
+        return sel;
+    }
     if (!config_.follow_cursor) return fixed;
     if (!have_follow_cursor_) {
         POINT raw{};
@@ -1468,17 +1550,13 @@ void AppHost::cycle_shape() {
 
 void AppHost::set_factor(Q16 factor) {
     if (!magnifier_) return;
+    if (!floating_ref_factor_q16_) refresh_floating_reference();
     try {
         magnifier_->set_factor(factor);
     } catch (const std::out_of_range&) {
         return;
     }
-    // Fixed-region mode and Floating Lens keep the selected source aperture
-    // fully visible at the requested factor. Fixed-window Follow Cursor keeps
-    // its output size stable while changing only the sampled source location.
-    if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
-        magnifier_->fit_output_to_selection(selection_->current());
-    }
+    resize_for_factor();
     config_.factor_q16 = magnifier_->current().factor_q16;
     config_.output_size_px = magnifier_->current().output_size_px;
     apply_geometry_to_window();
@@ -1489,16 +1567,41 @@ void AppHost::set_factor(Q16 factor) {
 
 void AppHost::step_factor(int steps) {
     if (!magnifier_) return;
+    if (!floating_ref_factor_q16_) refresh_floating_reference();
     magnifier_->step_factor(steps);
-    if ((!config_.follow_cursor || config_.follow_cursor_floating) && selection_) {
-        magnifier_->fit_output_to_selection(selection_->current());
-    }
+    resize_for_factor();
     config_.factor_q16 = magnifier_->current().factor_q16;
     config_.output_size_px = magnifier_->current().output_size_px;
     apply_geometry_to_window();
     publish_snapshot();
     save_config();
     ui_dirty_ = true;
+}
+
+void AppHost::refresh_floating_reference() {
+    floating_ref_factor_q16_ = 0;
+    if (magnifier_ && config_.follow_cursor && config_.follow_cursor_floating) {
+        floating_ref_size_px_ = magnifier_->current().output_size_px;
+        floating_ref_factor_q16_ = magnifier_->current().factor_q16;
+    }
+}
+
+void AppHost::resize_for_factor() {
+    if (!magnifier_ || !selection_) return;
+    if (!config_.follow_cursor) {
+        magnifier_->fit_output_to_selection(selection_->current());
+    } else if (config_.follow_cursor_floating) {
+        POINT raw{};
+        PointPx cursor = follow_cursor_px_;
+        if (::GetCursorPos(&raw)) cursor = {raw.x, raw.y};
+        const MonitorInfoPx* mon = topo_.monitor_at(cursor);
+        if (!mon) mon = topo_.primary();
+        const RectPx work = mon ? mon->work_rect_px : topo_.virtual_desktop_px;
+        MagnificationConfig cfg = magnifier_->current();
+        cfg.output_size_px = scale_floating_lens_size(floating_ref_size_px_,
+            floating_ref_factor_q16_, cfg.factor_q16, size_of(work));
+        magnifier_->set(cfg, true);
+    }
 }
 
 void AppHost::set_output_size(SizePx size) {
@@ -1508,15 +1611,17 @@ void AppHost::set_output_size(SizePx size) {
         // the one window shape that shows the whole region and nothing else.
         // It used to be sent straight to resize_output(), whose range check
         // rejected it -- so the button did nothing at all, in either direction.
-        if (selection_) magnifier_->fit_output_to_selection(selection_->current());
+        if (selection_) magnifier_->fit_output_to_selection(selection_->current(),
+            config_.follow_cursor && config_.follow_cursor_floating);
     } else {
         try {
-            magnifier_->resize_output(size);
+            magnifier_->resize_output(size, config_.follow_cursor && config_.follow_cursor_floating);
         } catch (const std::out_of_range&) {
             return;
         }
     }
     config_.output_size_px = magnifier_->current().output_size_px;
+    refresh_floating_reference();
     apply_geometry_to_window();
     publish_snapshot();
     save_config();
@@ -1619,12 +1724,14 @@ void AppHost::restore_defaults() {
     const bool had_autostart = config_.launch_at_startup;
     config_ = AppConfig::defaults();
     validate(config_, topo_.virtual_desktop_px);
+    overlay_.set_wheel_zoom_mode(config_.overlay_wheel_zoom);
     set_language(config_.language);
     if (had_autostart || is_launch_at_startup_enabled()) {
         set_launch_at_startup(false);
     }
     tray_.set_follow_cursor_checked(false);
     floating_docked_rect_.reset();
+    refresh_floating_reference();
     sync_cursor_tracking();
 
     if (selection_) {
@@ -2044,10 +2151,10 @@ void AppHost::refresh_status() {
                       mon ? width_of(mon->work_rect_px) : 0, mon ? height_of(mon->work_rect_px) : 0);
         status_text_ += geo;
         const RenderStats stats = render_ ? render_->stats() : RenderStats{};
-        char buf[288];
+        char buf[448];
         std::snprintf(buf, sizeof(buf),
                       "   [frames=%llu skip=%llu capTimeout=%llu resets=%llu stage=%u "
-                      "ticks=%llu sub=%llu con=%llu conState=%u]",
+                      "ticks=%llu sub=%llu con=%llu conState=%u newTex=%llu snap=%llu cur=%llu gpu=%.3fms damage=%d,%d,%d,%d/%u]",
                       static_cast<unsigned long long>(stats.frames_presented),
                       static_cast<unsigned long long>(stats.frames_skipped),
                       static_cast<unsigned long long>(stats.capture_timeouts),
@@ -2055,7 +2162,14 @@ void AppHost::refresh_status() {
                       static_cast<unsigned long long>(stats.loop_ticks),
                       static_cast<unsigned long long>(mailbox_.sequence()),
                       static_cast<unsigned long long>(stats.consumed_sequence),
-                      stats.consumed_state);
+                      stats.consumed_state,
+                      static_cast<unsigned long long>(stats.capture_updates),
+                      static_cast<unsigned long long>(stats.snapshot_updates),
+                      static_cast<unsigned long long>(stats.cursor_updates),
+                      stats.gpu_frame_ms,
+                      stats.last_damage_px.left, stats.last_damage_px.top,
+                      stats.last_damage_px.right, stats.last_damage_px.bottom,
+                      stats.last_damage_known ? 1u : 0u);
         status_text_ += buf;
     }
 }

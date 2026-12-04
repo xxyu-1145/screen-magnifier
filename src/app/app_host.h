@@ -145,6 +145,8 @@ private:
     void cycle_shape();
     void set_factor(Q16 factor);
     void step_factor(int steps);
+    void refresh_floating_reference();
+    void resize_for_factor();
     void set_output_size(SizePx size);
     void commit_selection(const SelectionConfig& sel);
     void open_picker();
@@ -237,11 +239,15 @@ private:
     // or Freeze), so it does not jump back to the fixed output position.
     // Cleared when Floating Lens / Follow Cursor / Magnifier is turned off.
     std::optional<RectPx> floating_docked_rect_;
+    SizePx floating_ref_size_px_{};
+    Q16 floating_ref_factor_q16_{0};
     std::optional<RectPx> last_edge_zone_;
     Px last_edge_band_{0};
     bool last_edge_enabled_{false};
     bool have_edge_zone_synced_{false};
     bool frozen_{false};
+    std::optional<SelectionConfig> frozen_selection_;
+    PointPx frozen_pan_offset_px_{};
     struct PendingCopyResult {
         bool ready{false};
         bool ok{false};

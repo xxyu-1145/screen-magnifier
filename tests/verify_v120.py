@@ -23,6 +23,8 @@ Run from the project root:  python tests/verify_v120.py [--require-live-desktop]
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -1380,21 +1382,18 @@ def main() -> int:
                     time.sleep(0.7)
                     r_tl = windows(p.pid, "MagOverlayWindow")[0][2]
 
-                    # Follow Cursor keeps the selected source aperture stable,
-                    # so changing zoom must resize the lens to keep that aperture
-                    # visible at the requested scale.
+                    # Floating zoom follows the manual size reference, not
+                    # the stored source selection. Caps are per work area.
                     cfg_zoom_before = read_cfg()
-                    selection = cfg_zoom_before.get("selection_bounds_px", [0, 0, 320, 240])
-                    source_w = int(selection[2]) - int(selection[0])
-                    source_h = int(selection[3]) - int(selection[1])
                     factor_before = int(cfg_zoom_before["factor_q16"])
+                    ref_w, ref_h = r_tl[2]-r_tl[0], r_tl[3]-r_tl[1]
 
                     def expected_factor_size(factor: int) -> tuple[int, int]:
-                        virtual_w = max(1, u.GetSystemMetrics(78))
-                        virtual_h = max(1, u.GetSystemMetrics(79))
-                        width = (source_w * factor + 32768) // 65536
-                        height = (source_h * factor + 32768) // 65536
-                        return min(width, virtual_w), min(height, virtual_h)
+                        low = max(120/ref_w, 120/ref_h)
+                        high = min(max(120, (work.right-work.left)*70//100)/ref_w,
+                                   max(120, (work.bottom-work.top)*70//100)/ref_h)
+                        scale = min(max(factor/factor_before, low), high)
+                        return int(ref_w*scale+.5), int(ref_h*scale+.5)
 
                     press(p.pid, ACT_ZOOM_IN, settle=0.6)
                     r_zoomed = windows(p.pid, "MagOverlayWindow")[0][2]
@@ -1409,7 +1408,7 @@ def main() -> int:
                     )
                     expected_zoomed = expected_factor_size(factor_zoomed)
                     expected_restored = expected_factor_size(factor_before)
-                    check("Floating Lens resizes with zoom and returns to its factor-based size",
+                    check("Floating Lens scales manual size and restores its reference",
                           factor_zoomed > factor_before and factor_restored == factor_before
                           and size_zoomed == expected_zoomed
                           and size_restored == expected_restored,

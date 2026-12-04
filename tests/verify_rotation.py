@@ -28,6 +28,8 @@ Exit code is 0 on pass or skip, 1 on failure.
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import subprocess
 import sys
 import time

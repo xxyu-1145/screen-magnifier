@@ -8,9 +8,11 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace mag {
 
@@ -206,6 +208,29 @@ constexpr RectPx ensure_rect_on_monitors(const RectPx& r, std::span<const RectPx
     }
     if (best == nullptr) return rect;
     return clamp_into(rect, normalize(*best));
+}
+
+// Resolve each drag from its original screen displacement, retaining subpixel
+// motion without cumulative integer rounding. Grab right -> sample left.
+constexpr PointPx source_pan_delta(PointPx drag, Q16 factor) noexcept {
+    const std::int64_t d = factor ? factor : kQ16One;
+    const auto axis = [d](Px v) -> Px {
+        const std::int64_t n = -static_cast<std::int64_t>(v) * kQ16One;
+        const std::int64_t r = n >= 0 ? (n + d/2)/d : -((-n + d/2)/d);
+        return static_cast<Px>(std::clamp<std::int64_t>(r, INT32_MIN, INT32_MAX));
+    };
+    return {axis(drag.x), axis(drag.y)};
+}
+
+inline RectPx pan_source_rect(RectPx origin, PointPx drag, Q16 factor,
+                               std::span<const RectPx> monitors) noexcept {
+    const PointPx delta = source_pan_delta(drag, factor);
+    const Px w = width_of(origin), h = height_of(origin);
+    const Px l = static_cast<Px>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(origin.left) + delta.x, INT32_MIN, static_cast<std::int64_t>(INT32_MAX)-w));
+    const Px t = static_cast<Px>(std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(origin.top) + delta.y, INT32_MIN, static_cast<std::int64_t>(INT32_MAX)-h));
+    return ensure_rect_on_monitors({l, t, l+w, t+h}, monitors, std::max(w, h));
 }
 
 struct OutputRectPx {

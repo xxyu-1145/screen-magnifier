@@ -35,6 +35,12 @@ enum class ColorFilter {
     GrayHighContrast,
 };
 
+enum class WheelZoomMode { Direct = 0, CtrlOnly = 1, Disabled = 2 };
+
+// Returns complete 120-unit notches, keeping high-resolution wheel residue.
+// A rejected gesture clears residue so it cannot leak into a later gesture.
+int wheel_zoom_steps(WheelZoomMode mode, bool ctrl_down, int delta, int& remainder) noexcept;
+
 struct AppConfig {
     // --- selection ---
     RectPx selection_bounds_px{0, 0, 320, 240};
@@ -77,6 +83,7 @@ struct AppConfig {
     // output window near the live cursor (flipping away from screen edges) and
     // restore the fixed window position on exit without mutating it.
     bool follow_cursor_floating{false};
+    WheelZoomMode overlay_wheel_zoom{WheelZoomMode::Direct};
 
     // Edge-dwell recovery: park the cursor this close to the magnifier border
     // for this long and the window becomes operable again (requirement 7).

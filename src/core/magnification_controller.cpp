@@ -171,7 +171,26 @@ MagnificationController::MagnificationController(IEventBus& bus, RectPx virtual_
     clamp_position();
 }
 
-void MagnificationController::set(const MagnificationConfig& cfg) {
+SizePx scale_floating_lens_size(SizePx ref, Q16 ref_factor, Q16 factor,
+                                SizePx work, int ratio) noexcept {
+    using I = std::int64_t;
+    const I rw = std::max<Px>(1, ref.width), rh = std::max<Px>(1, ref.height);
+    const I ww = std::max<Px>(1, work.width), wh = std::max<Px>(1, work.height);
+    const I minw = std::min<I>(kMinOutputEdgePx, ww);
+    const I minh = std::min<I>(kMinOutputEdgePx, wh);
+    const I maxw = std::clamp<I>(ww * std::clamp(ratio, 1, 100) / 100, minw, ww);
+    const I maxh = std::clamp<I>(wh * std::clamp(ratio, 1, 100) / 100, minh, wh);
+    I n = std::clamp(factor, kFactorMin, kFactorMax);
+    I d = std::clamp(ref_factor, kFactorMin, kFactorMax);
+    if (rw*n < minw*d) { n = minw; d = rw; }
+    if (rh*n < minh*d) { n = minh; d = rh; }
+    if (rw*n > maxw*d) { n = maxw; d = rw; }
+    if (rh*n > maxh*d) { n = maxh; d = rh; }
+    return {static_cast<Px>(std::clamp<I>((rw*n + d/2)/d, minw, maxw)),
+            static_cast<Px>(std::clamp<I>((rh*n + d/2)/d, minh, maxh))};
+}
+
+void MagnificationController::set(const MagnificationConfig& cfg, bool preserve_position) {
     config_ = cfg;
     // set() documents no exception, so an out-of-range value from a caller is
     // repaired rather than thrown on.
@@ -182,7 +201,7 @@ void MagnificationController::set(const MagnificationConfig& cfg) {
         clamp_px(config_.output_size_px.width, kMinOutputEdgePx, max_w);
     config_.output_size_px.height =
         clamp_px(config_.output_size_px.height, kMinOutputEdgePx, max_h);
-    clamp_position();
+    if (!preserve_position) clamp_position();
     publish_current();
 }
 
@@ -297,7 +316,7 @@ void MagnificationController::set_output_rect(RectPx rect_px) {
     publish_current();
 }
 
-void MagnificationController::resize_output(SizePx size_px) {
+void MagnificationController::resize_output(SizePx size_px, bool preserve_position) {
     size_px = with_ratio_lock(size_px);
     const Px max_w = width_of(virtual_bounds_px_);
     const Px max_h = height_of(virtual_bounds_px_);
@@ -307,8 +326,10 @@ void MagnificationController::resize_output(SizePx size_px) {
     }
     const PointPx top_left = centred_top_left(output_rect(), size_px);
     config_.output_size_px = size_px;
-    output_position_px_ = top_left;
-    clamp_position();
+    if (!preserve_position) {
+        output_position_px_ = top_left;
+        clamp_position();
+    }
     publish_current();
 }
 
@@ -368,7 +389,7 @@ SizePx MagnificationController::with_ratio_lock(SizePx size_px) const noexcept {
     return size_px;
 }
 
-void MagnificationController::step_output_size(Px dx, Px dy) {
+void MagnificationController::step_output_size(Px dx, Px dy, bool preserve_position) {
     const Px max_w = largest(kMinOutputEdgePx, width_of(virtual_bounds_px_));
     const Px max_h = largest(kMinOutputEdgePx, height_of(virtual_bounds_px_));
     const Px w = clamp_px(add_sat(config_.output_size_px.width, dx), kMinOutputEdgePx, max_w);
@@ -377,8 +398,10 @@ void MagnificationController::step_output_size(Px dx, Px dy) {
     const SizePx size = with_ratio_lock(SizePx{w, h});
     const PointPx top_left = centred_top_left(output_rect(), size);
     config_.output_size_px = size;
-    output_position_px_ = top_left;
-    clamp_position();
+    if (!preserve_position) {
+        output_position_px_ = top_left;
+        clamp_position();
+    }
     publish_current();
 }
 
@@ -438,7 +461,7 @@ void MagnificationController::shrink_into_virtual_bounds() {
     publish_current();
 }
 
-void MagnificationController::fit_output_to_selection(const SelectionConfig& sel) {
+void MagnificationController::fit_output_to_selection(const SelectionConfig& sel, bool preserve_position) {
     const SizePx fitted = default_output_size(sel, config_.factor_q16);
     const Px max_w = largest(kMinOutputEdgePx, width_of(virtual_bounds_px_));
     const Px max_h = largest(kMinOutputEdgePx, height_of(virtual_bounds_px_));
@@ -448,8 +471,10 @@ void MagnificationController::fit_output_to_selection(const SelectionConfig& sel
     // than from its top-left corner.
     const PointPx top_left = centred_top_left(output_rect(), size);
     config_.output_size_px = size;
-    output_position_px_ = top_left;
-    clamp_position();
+    if (!preserve_position) {
+        output_position_px_ = top_left;
+        clamp_position();
+    }
     publish_current();
 }
 

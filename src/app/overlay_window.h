@@ -15,6 +15,7 @@
 #include <string>
 
 #include "core/event_bus.h"
+#include "core/config.h"
 #include "core/interaction_state_machine.h"
 #include "core/types.h"
 
@@ -35,6 +36,10 @@ public:
         std::function<void()> on_interaction;            // any mouse-down
         std::function<void(PointPx)> on_position_changed;
         std::function<void(PointPx)> on_context_menu;    // right-click in interactive state
+        std::function<void(int)> on_wheel_zoom;
+        std::function<bool(PointPx, bool)> on_pan_begin; // false if unavailable / middle bound
+        std::function<void(PointPx)> on_pan_update;
+        std::function<void()> on_pan_end;
     };
 
     OverlayWindow();
@@ -50,7 +55,11 @@ public:
     void destroy() noexcept;
 
     HWND hwnd() const noexcept { return hwnd_; }
-    bool is_dragging() const noexcept { return dragging_; }
+    bool is_dragging() const noexcept { return dragging_ || panning_; }
+    void set_wheel_zoom_mode(WheelZoomMode mode) noexcept {
+        if (wheel_zoom_mode_ != mode) wheel_delta_accum_ = 0;
+        wheel_zoom_mode_ = mode;
+    }
 
     // Applies the window rect (physical pixels, virtual-desktop coordinates)
     // and pushes the new client size to the renderer.
@@ -86,6 +95,9 @@ private:
     void begin_drag(PointPx cursor, bool from_caption);
     void update_drag(PointPx cursor, bool ctrl_down);
     void end_drag();
+    void begin_pan(PointPx cursor, bool middle);
+    void end_pan();
+    void apply_native_transparency(bool enable) noexcept;
     ResizeHandle hit_test_border(PointPx client_px) const;
 
     HWND hwnd_{nullptr};
@@ -97,6 +109,9 @@ private:
     bool tracking_mouse_{false};
     bool dragging_{false};
     bool dragging_resize_{false};
+    bool panning_{false};
+    WheelZoomMode wheel_zoom_mode_{WheelZoomMode::Direct};
+    int wheel_delta_accum_{0};
     ResizeHandle active_handle_{ResizeHandle::None};
     PointPx drag_origin_screen_{};
     RectPx drag_origin_rect_{};

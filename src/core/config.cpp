@@ -835,6 +835,17 @@ void write_config_file(const std::string& path, const AppConfig& cfg, std::strin
 // AppConfig
 // ---------------------------------------------------------------------------
 
+int wheel_zoom_steps(WheelZoomMode mode, bool ctrl, int delta, int& remainder) noexcept {
+    if (mode == WheelZoomMode::Disabled || (mode == WheelZoomMode::CtrlOnly && !ctrl)) {
+        remainder = 0;
+        return 0;
+    }
+    const std::int64_t total = static_cast<std::int64_t>(remainder) + delta;
+    const int steps = static_cast<int>(total / 120);
+    remainder = static_cast<int>(total % 120);
+    return steps;
+}
+
 AppConfig AppConfig::defaults() noexcept {
     AppConfig config;  // member initialisers already carry the shipped values
 
@@ -889,6 +900,9 @@ constexpr RectPx sanitize_rect_edges(const RectPx& r, const RectPx& desktop) noe
 }
 
 bool validate(AppConfig& cfg, const RectPx& virtual_desktop_px) noexcept {
+    if (cfg.overlay_wheel_zoom != WheelZoomMode::Direct &&
+        cfg.overlay_wheel_zoom != WheelZoomMode::CtrlOnly &&
+        cfg.overlay_wheel_zoom != WheelZoomMode::Disabled) cfg.overlay_wheel_zoom = WheelZoomMode::Direct;
     const RectPx desktop = normalize(virtual_desktop_px);
     // Only a degenerate desktop is unusable: the controller cannot place a
     // window at all, so there is nothing sensible to repair into.
@@ -1012,6 +1026,8 @@ std::string to_json(const AppConfig& cfg) {
     put_bool(out, "start_in_pass_through", cfg.start_in_pass_through);
     put_bool(out, "follow_cursor", cfg.follow_cursor);
     put_bool(out, "follow_cursor_floating", cfg.follow_cursor_floating);
+    put_text(out, "overlay_wheel_zoom", cfg.overlay_wheel_zoom == WheelZoomMode::CtrlOnly ? "ctrl" :
+        (cfg.overlay_wheel_zoom == WheelZoomMode::Disabled ? "off" : "direct"));
     put_bool(out, "edge_dwell_enabled", cfg.edge_dwell_enabled);
     put_num(out, "edge_dwell_band_px", cfg.edge_dwell_band_px);
     put_num(out, "edge_dwell_ms", cfg.edge_dwell_ms);
@@ -1131,6 +1147,11 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
         read_bool_field(root.find("start_in_pass_through"), cfg.start_in_pass_through);
         read_bool_field(root.find("follow_cursor"), cfg.follow_cursor);
         read_bool_field(root.find("follow_cursor_floating"), cfg.follow_cursor_floating);
+        if (const auto* v = root.find("overlay_wheel_zoom"); v && v->kind == JsonValue::Kind::String) {
+            if (v->text == "direct") cfg.overlay_wheel_zoom = WheelZoomMode::Direct;
+            else if (v->text == "ctrl") cfg.overlay_wheel_zoom = WheelZoomMode::CtrlOnly;
+            else if (v->text == "off") cfg.overlay_wheel_zoom = WheelZoomMode::Disabled;
+        }
         read_bool_field(root.find("edge_dwell_enabled"), cfg.edge_dwell_enabled);
         read_px_field(root.find("edge_dwell_band_px"), cfg.edge_dwell_band_px);
         read_int_field(root.find("edge_dwell_ms"), cfg.edge_dwell_ms);

@@ -7,6 +7,8 @@ state the 50 MB budget actually refers to.
 Run from the project root:  python tests/measure_perf.py
 """
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import os
@@ -135,66 +137,139 @@ def sample(handle, seconds=4.0):
 
 
 def main():
-    p = subprocess.Popen([EXE])
-    for _ in range(60):
-        time.sleep(0.25)
-        if find(p.pid, "MagControlWindow"):
-            break
-    else:
-        print("app did not start")
+    import argparse
+    import json
+    import tkinter as tk
+    from pathlib import Path
+    import verify_v120 as app
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, default=Path(EXE))
+    parser.add_argument("--label", default="after-demand")
+    args = parser.parse_args()
+    if app.find_running_magnifiers():
+        print("ERROR: existing magnifier; no test changes made")
         return 1
-    h = k.OpenProcess(0x0400 | 0x1000, False, p.pid)
-    time.sleep(3)
+    app.EXE = args.exe.resolve()
+    os.environ["MAG_DIAG"] = "1"
+    k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k.OpenProcess.restype = wt.HANDLE
+    k.GetProcessTimes.argtypes = [wt.HANDLE] + [ctypes.POINTER(wt.FILETIME)]*4
+    k.GetProcessHandleCount.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PMC), wt.DWORD]
 
-    rows = []
-    idle_ws, idle_pv = mem(h)
-    idle_one, idle_all = sample(h, 3.0)
-    idle_thr, idle_hnd = len(thread_ids(p.pid)), handles(h)
-    print(f"IDLE   ws={idle_ws:6.1f}MB  private={idle_pv:6.1f}MB  "
-          f"cpu={idle_one:5.2f}% of one core ({idle_all:.2f}% total)  "
-          f"threads={idle_thr}  handles={idle_hnd}")
-    rows.append(("idle working set < 50 MB", idle_ws < 50.0, f"{idle_ws:.1f} MB"))
-    rows.append(("idle CPU < 10% of one core", idle_one < 10.0, f"{idle_one:.2f}%"))
-
-    for tid in thread_ids(p.pid):
-        u.PostThreadMessageW(tid, WM_HOTKEY, BASE + TOGGLE_MAGNIFIER, 0)
-    time.sleep(3)
-
-    run_ws, run_pv = mem(h)
-    run_one, run_all = sample(h, 5.0)
-    run_thr, run_hnd = len(thread_ids(p.pid)), handles(h)
-    print(f"RUN    ws={run_ws:6.1f}MB  private={run_pv:6.1f}MB  "
-          f"cpu={run_one:5.2f}% of one core ({run_all:.2f}% total)  "
-          f"threads={run_thr}  handles={run_hnd}")
-    print(f"status: {status_text(p.pid)}")
-    rows.append(("running CPU < 10% of one core", run_one < 10.0, f"{run_one:.2f}%"))
-
-    st = status_text(p.pid)
-    fps = 0.0
-    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s+fps", st)
-    if m:
-        fps = float(m.group(1))
-    print(f"       fps={fps:.0f}")
-
-    for tid in thread_ids(p.pid):
-        u.PostThreadMessageW(tid, WM_HOTKEY, BASE + TOGGLE_MAGNIFIER, 0)
-    time.sleep(3)
-    off_ws, _ = mem(h)
-    print(f"OFF    ws={off_ws:6.1f}MB  threads={len(thread_ids(p.pid))}")
-    rows.append(("memory is released again when switched off", off_ws < 50.0, f"{off_ws:.1f} MB"))
-
-    print()
-    failed = 0
-    for name, ok, detail in rows:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {name}  --  {detail}")
-        failed += 0 if ok else 1
-
-    p.terminate()
+    # Cover changing wallpaper, clocks and other apps on ALL physical screens.
+    # The magnifier is shown afterwards, above this one plain test canvas.
+    vx, vy, vw, vh = (u.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    fixture = tk.Tk()
+    fixture.overrideredirect(True)
+    fixture.geometry(f"{vw}x{vh}+0+0")
+    canvas = tk.Canvas(fixture, highlightthickness=0, bg="#608080")
+    canvas.pack(fill="both", expand=True)
+    block = canvas.create_rectangle(100-vx, 100-vy, 420-vx, 340-vy, fill="#204060", outline="")
+    fixture.update()
+    u.GetParent.argtypes = [wt.HWND]
+    u.GetParent.restype = wt.HWND
+    wrapper = u.GetParent(fixture.winfo_id()) or fixture.winfo_id()
+    u.SetWindowPos(wt.HWND(wrapper), wt.HWND(-1), vx, vy, vw, vh, 0x10)
+    fixture.update()
+    fixture_rect = wt.RECT()
+    u.GetWindowRect(wt.HWND(wrapper), ctypes.byref(fixture_rect))
+    print(f"fixture rect={(fixture_rect.left, fixture_rect.top, fixture_rect.right, fixture_rect.bottom)}", flush=True)
+    app.CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    app.CONFIG.write_text(json.dumps({
+        "selection_bounds_px": [100, 100, 420, 340], "factor_q16": 4*65536,
+        "output_size_px": [800, 600], "output_position_auto": False,
+        "output_position_px": [1000, 400], "show_cursor": False,
+        "show_border": False, "target_fps": 60, "exclude_self_from_capture": True
+    }), encoding="utf-8")
+    p = None
+    handle = None
+    rows, measurements = [], {}
+    def record(name, dynamic=False):
+        a = cpu(handle)()
+        start = time.perf_counter()
+        initial = re.search(r"ticks=(\d+)", app.status_line(p.pid))
+        previous_tick = int(initial.group(1)) if initial else -1
+        observations = []
+        tick = 0
+        while time.perf_counter()-start < 4:
+            # The UI caches render stats for about a second. Comparing that
+            # stale initial counter to an arbitrary final read counts startup
+            # frames as static work and underestimates dynamic presentation.
+            status = app.status_line(p.pid)
+            stamp = re.search(r"ticks=(\d+)", status)
+            frames = re.search(r"frames=(\d+)", status)
+            if stamp and frames and int(stamp.group(1)) != previous_tick:
+                previous_tick = int(stamp.group(1))
+                observations.append((time.perf_counter(), int(frames.group(1))))
+            if dynamic:
+                canvas.itemconfigure(block, fill="#2060a0" if tick%2 else "#c08040")
+                fixture.update()
+                tick += 1
+                time.sleep(max(0, start+tick/60-time.perf_counter()))
+            else:
+                time.sleep(.05)
+        elapsed = time.perf_counter()-start
+        one = (cpu(handle)()-a)/elapsed*100
+        ws, private = mem(handle)
+        if len(observations) < 2:
+            raise RuntimeError(f"{name}: no fresh render-stat snapshots; cannot measure frame rate")
+        first_time, first = observations[0]
+        last_time, last = observations[-1]
+        observed_interval = last_time-first_time
+        status = app.status_line(p.pid)
+        result = {"cpu_one_core_pct": one, "working_set_mb": ws,
+                  "private_mb": private, "frame_delta": last-first,
+                  "observed_present_fps": max(0, last-first)/observed_interval,
+                  "observed_interval_seconds": observed_interval,
+                  "fresh_snapshot_count": len(observations), "status": status}
+        from PIL import ImageGrab
+        screen = ImageGrab.grab(all_screens=True)
+        result["source_center_rgb"] = screen.getpixel((200-vx, 200-vy))
+        print("source pixel:", result["source_center_rgb"], flush=True)
+        measurements[name] = result
+        print(f"{name:7} CPU={one:.2f}% WS={ws:.1f}MB presents={last-first} "
+              f"({result['observed_present_fps']:.1f}/s)", flush=True)
+        return result
     try:
-        p.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        p.kill()
-    return failed
+        p = app.launch()
+        if p.poll() is not None:
+            raise RuntimeError("app failed to start")
+        handle = k.OpenProcess(0x0400 | 0x1000, False, p.pid)
+        if not handle:
+            raise RuntimeError("OpenProcess failed")
+        idle = record("idle")
+        app.press(p.pid, 0, settle=1.5)
+        static = record("static")
+        app.press(p.pid, 22, settle=1)
+        frozen = record("frozen")
+        app.press(p.pid, 22, settle=.5)
+        dynamic = record("dynamic", True)
+        app.press(p.pid, 0, settle=2)
+        off = record("off")
+        rows = [
+            ("idle working set <50MB", idle["working_set_mb"] < 50),
+            ("static CPU <5% of one core", static["cpu_one_core_pct"] < 5),
+            ("frozen CPU <3% of one core", frozen["cpu_one_core_pct"] < 3),
+            ("frozen unchanged frame is not presented again", frozen["frame_delta"] == 0),
+            ("dynamic CPU <10% of one core", dynamic["cpu_one_core_pct"] < 10),
+            ("60Hz changing scene presents >=54fps", dynamic["observed_present_fps"] >= 54),
+            ("off working set <50MB", off["working_set_mb"] < 50),
+        ]
+        output = Path(__file__).resolve().parent.parent/"build"/"v130-validation"
+        output.mkdir(parents=True, exist_ok=True)
+        (output/f"perf-{args.label}.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
+        for name, ok in rows:
+            print(f"[{'PASS' if ok else 'FAIL'}] {name}", flush=True)
+        return sum(not ok for _, ok in rows)
+    finally:
+        if p is not None:
+            app.stop_app(p)
+        if handle:
+            k.CloseHandle(handle)
+        fixture.destroy()
 
 
 if __name__ == "__main__":

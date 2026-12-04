@@ -22,6 +22,8 @@ explicitly reported as SKIP and --require-pixels turns SKIP into exit code 2).
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -590,7 +592,7 @@ def seed_pixel_config(sel: tuple[int, int, int, int], win_pos: tuple[int, int], 
     cfg["output_size_px"] = [w * factor, h * factor]
     cfg["output_position_auto"] = False
     cfg["output_position_px"] = list(win_pos)
-    cfg["scale_filter"] = "Point"
+    cfg["scale_filter"] = "Bicubic" if "--bicubic" in sys.argv else "Point"
     cfg["exclude_self_from_capture"] = False
     cfg["show_border"] = False
     cfg["show_cursor"] = False
@@ -629,7 +631,7 @@ def check_p0_3_secondary_pixel(primary: dict, secondary: dict) -> bool:
         wrect = ov[0][2]
         shot = ImageGrab.grab(all_screens=True).convert("RGB")
         source = crop_virtual(shot, (src_x, src_y, src_x + src_w, src_y + src_h))
-        expected = source.resize((src_w * factor, src_h * factor), Image.NEAREST)
+        expected = source.resize((src_w * factor, src_h * factor), (Image.Resampling.BICUBIC if "--bicubic" in sys.argv else Image.Resampling.NEAREST))
         actual = crop_virtual(shot, wrect)
         OUT.mkdir(parents=True, exist_ok=True)
         source.save(OUT / "sec_source.png")
@@ -704,7 +706,7 @@ def check_p0_3_cross_monitor_seam(primary: dict, mons: list[dict]) -> bool:
         wrect = ov[0][2]
         shot = ImageGrab.grab(all_screens=True).convert("RGB")
         source = crop_virtual(shot, sel)
-        expected = source.resize((out_w, out_h), Image.NEAREST)
+        expected = source.resize((out_w, out_h), (Image.Resampling.BICUBIC if "--bicubic" in sys.argv else Image.Resampling.NEAREST))
         actual = crop_virtual(shot, wrect)
         OUT.mkdir(parents=True, exist_ok=True)
         source.save(OUT / "seam_source.png")

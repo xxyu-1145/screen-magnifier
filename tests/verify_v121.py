@@ -6,6 +6,8 @@ removing only this test app's tray icon, then sending TaskbarCreated.
 """
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes as c
 import ctypes.wintypes as w
 import json

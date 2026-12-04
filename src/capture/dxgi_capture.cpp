@@ -123,6 +123,9 @@ struct TokenRecord {
     TextureToken token{kInvalidToken};
     std::uint32_t slot{0};
     std::uint64_t generation{0};
+    std::uint64_t frame_index{0};
+    RectPx damage_rect_px{};
+    bool damage_known{false};
 };
 
 // Everything a live capture needs. Built off-thread, then swapped in under the
@@ -365,8 +368,19 @@ public:
                    stop_requested_.load(std::memory_order_acquire);
         });
         if (frame_index_ > last_seen_index) {
+            GpuFrame frame = latest_;
+            // Merge every unconsumed update, not only the newest one: a small
+            // source edit followed by unrelated desktop damage must not vanish.
+            frame.damage_known = last_seen_index != 0 && !tokens_.empty() &&
+                                 tokens_.front().frame_index <= last_seen_index+1;
+            frame.damage_rect_px = {};
+            for (const auto& token : tokens_) {
+                if (token.frame_index <= last_seen_index) continue;
+                frame.damage_known &= token.damage_known;
+                frame.damage_rect_px = unite(frame.damage_rect_px, token.damage_rect_px);
+            }
             last_seen_index = frame_index_;
-            return latest_;
+            return frame;
         }
         if (faulted_.load(std::memory_order_acquire)) {
             throw DeviceRemoved(last_error_);
@@ -661,10 +675,54 @@ public:
         if (info.LastPresentTime.QuadPart == 0) {
             // Pointer-only update: the desktop image itself did not change.
             duplication_->ReleaseFrame();
+            if (resource) resource->Release();
             return;
         }
-        copy_and_publish(resource);
+        current_damage_known_ = false;
+        current_damage_ = output_rect_px_;
+        // Native-orientation metadata on rotated outputs is conservatively
+        // treated as whole-output damage. The rendering rotation stays intact.
+        // Zero metadata is a valid empty damage set, not an unknown one:
+        // DWM may signal a new presentation with identical desktop pixels.
+        if (rotation_ == 0 || info.TotalMetadataBufferSize == 0) {
+            try { current_damage_known_ = read_damage_rects(info.TotalMetadataBufferSize); }
+            catch (...) { current_damage_known_ = false; }
+        }
+        if (resource) {
+            copy_and_publish(resource);
+            resource->Release();
+        }
         duplication_->ReleaseFrame();
+    }
+
+    bool read_damage_rects(UINT metadata_bytes) {
+        RectPx damage{};
+        if (metadata_bytes == 0) { current_damage_ = {}; return true; }
+        const auto add = [&](const RECT& r) {
+            damage = unite(damage, {r.left+output_rect_px_.left, r.top+output_rect_px_.top,
+                                   r.right+output_rect_px_.left, r.bottom+output_rect_px_.top});
+        };
+        // Both APIs require NON-NULL buffers; a null sizing probe returns
+        // E_INVALIDARG. The held frame supplies the combined metadata budget.
+        const auto rect_count = metadata_bytes/sizeof(RECT)+1;
+        const auto move_count = metadata_bytes/sizeof(DXGI_OUTDUPL_MOVE_RECT)+1;
+        if (dirty_rects_.size() < rect_count) dirty_rects_.resize(rect_count);
+        if (move_rects_.size() < move_count) move_rects_.resize(move_count);
+        UINT bytes = 0;
+        if (FAILED(duplication_->GetFrameMoveRects(
+            static_cast<UINT>(move_rects_.size()*sizeof(DXGI_OUTDUPL_MOVE_RECT)), move_rects_.data(), &bytes))) return false;
+        for (UINT i = 0; i < bytes/sizeof(DXGI_OUTDUPL_MOVE_RECT); ++i) {
+            const auto& m = move_rects_[i];
+            add(m.DestinationRect);
+            add({m.SourcePoint.x, m.SourcePoint.y,
+                 m.SourcePoint.x+m.DestinationRect.right-m.DestinationRect.left,
+                 m.SourcePoint.y+m.DestinationRect.bottom-m.DestinationRect.top});
+        }
+        if (FAILED(duplication_->GetFrameDirtyRects(
+            static_cast<UINT>(dirty_rects_.size()*sizeof(RECT)), dirty_rects_.data(), &bytes))) return false;
+        for (UINT i = 0; i < bytes/sizeof(RECT); ++i) add(dirty_rects_[i]);
+        current_damage_ = damage;
+        return true;
     }
 
     void handle_lost(HRESULT hr) noexcept {
@@ -785,7 +843,8 @@ public:
         const TextureToken token = g_token_counter.fetch_add(1, std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(mutex_);
         slot.token = token;
-        tokens_.push_back(TokenRecord{token, slot.index, generation_});
+        tokens_.push_back(TokenRecord{token, slot.index, generation_, frame_index_+1,
+                                      current_damage_, current_damage_known_});
         while (tokens_.size() > kTokenHistory) {
             tokens_.pop_front();
         }
@@ -824,6 +883,10 @@ public:
     std::uint64_t generation_{0};
     RectPx output_rect_px_{};
     int rotation_{0};
+    RectPx current_damage_{};
+    bool current_damage_known_{false};
+    std::vector<RECT> dirty_rects_;
+    std::vector<DXGI_OUTDUPL_MOVE_RECT> move_rects_;
 
     std::condition_variable cv_;
     GpuFrame latest_{};

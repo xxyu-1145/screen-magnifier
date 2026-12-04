@@ -55,6 +55,11 @@ struct RenderStats {
     // stopped one.
     std::uint64_t consumed_sequence{0};
     std::uint32_t consumed_state{99};
+    std::uint64_t capture_updates{0};
+    std::uint64_t snapshot_updates{0};
+    std::uint64_t cursor_updates{0};
+    RectPx last_damage_px{};
+    bool last_damage_known{false};
 };
 
 class IRenderService {
@@ -128,6 +133,8 @@ public:
     void set_scale_cursor(bool enable) noexcept;
     void set_frozen(bool frozen) noexcept;
     bool is_frozen() const noexcept;
+    // Only monitor textures actually deep-copied into the frozen snapshot.
+    std::vector<RectPx> frozen_monitor_rects() const;
 
     // Captures the next rendered swap-chain backbuffer on the render thread
     // and places it onto the Windows clipboard as a 32-bit CF_DIB. The

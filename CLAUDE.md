@@ -11,7 +11,7 @@ predates C++20 and ships no `windows.h`. Build with the clang bundled in the `zi
 ```bash
 ./build.sh package      # dist/ScreenMagnifier.exe + the .zip  (the shippable artifacts)
 ./build.sh release      # build/magnifier.exe
-./build.sh test         # 5965 core unit checks
+./build.sh test         # 6144 core unit checks
 ./build.sh console      # same as release, keeps a console attached
 ```
 
@@ -19,6 +19,7 @@ Acceptance harnesses, each of which launches the real executable:
 
 ```bash
 python tests/verify_v120.py       # v1.2.0 features (--require-live-desktop on active desktop)
+python tests/verify_v130.py --require-live-desktop # stage 2A wheel/pan/menu/on-demand/Bicubic pixel regressions
 python tests/verify_v121.py --require-live-desktop # v1.2.1 border/drag/buttons/hotkeys/tray/single-instance regressions
 python tests/verify_v110.py       # v1.1.0 hotkeys, follow cursor, autostart (--require-live-cursor)
 python tests/verify_multimonitor.py # asymmetric multi-monitor (--require-pixels)
@@ -69,3 +70,9 @@ python tools/check_resources.py   # what the shell sees in a built executable
   its own. `WS_CLIPCHILDREN` plus a diff-based `sync()` are what actually prevent flicker.
 - A change counts as verified only when a test that *runs the app* exercises it. Prefer extending
   `tests/verify_features.py` or `tests/verify_visual.py` over asserting from the source.
+
+## Stage 2A test discipline (2026-12-04)
+
+Every standalone acceptance/performance script imports `tests/_test_profile.py` before resolving config paths; never remove this isolation. Stage 2A packages are named `1.3.0-2A`; stage 2B is not implemented. `0 fps` can be valid demand rendering: assert presented content/stage/heartbeat or animate a controlled source, not a minimum rate on a static desktop. `python tests/verify_multimonitor.py --require-pixels --bicubic` additionally covers the cubic path. Do not assume HTTRANSPARENT alone routes input across processes, or that a new DXGI token always contains changed source pixels.
+
+Stage 2A local acceptance is complete: 6144 core checks, 56 stage 2A checks, 22 runtime checks and all 14 acceptance gates passed for the same final binary. Keep gate hashes with the evidence. Performance sampling must align fresh diagnostic snapshots with their observation times; a cached initial status counter gives a false frame rate. Preserve the recorded 11.72% dynamic CPU outlier and the existing English label ellipses; neither was resolved by this stage.

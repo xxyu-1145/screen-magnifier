@@ -15,6 +15,8 @@ Run from the project root:  python tests/verify_stress.py
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import os

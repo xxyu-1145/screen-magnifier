@@ -28,6 +28,7 @@ public:
         std::function<void()> on_copy_magnified;
         std::function<void(bool)> on_follow_cursor_changed;
         std::function<void(bool)> on_follow_cursor_floating_changed;
+        std::function<void(WheelZoomMode)> on_wheel_zoom_changed;
         std::function<void(bool)> on_launch_at_startup_changed;
         std::function<void(bool)> on_start_minimized_changed;
         std::function<void(bool)> on_start_in_pass_through_changed;

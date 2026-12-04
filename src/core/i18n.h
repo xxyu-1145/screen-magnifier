@@ -91,6 +91,12 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(StrictCompat, "严格兼容模式", "Strict compat")                                     \
     X(FollowCursor, "跟随鼠标模式", "Follow cursor")                                     \
     X(FloatingLens, "浮窗随动", "Floating lens")                                         \
+    X(WheelZoomLabel, "滚轮缩放", "Wheel")                                               \
+    X(WheelZoomDirect, "直接", "Direct")                                                 \
+    X(WheelZoomCtrl, "Ctrl+滚轮", "Ctrl")                                                \
+    X(WheelZoomOff, "关闭", "Off")                                                       \
+    X(TrayZoomPresets, "倍率预设", "Zoom presets")                                       \
+    X(TrayColorFilter, "色彩滤镜", "Colour filter")                                       \
     X(EdgeDwell, "边缘唤回", "Edge dwell")                                               \
     X(EdgeDwellUnit, "毫秒", "ms")                                                       \
     /* --- startup --- */                                                                \

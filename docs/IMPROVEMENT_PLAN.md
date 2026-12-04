@@ -1,8 +1,8 @@
 # 屏幕放大镜改进计划（v1.2.0 之后）
 
 > **文档性质**：本文件是随修复与迭代持续更新的**活文档（Living Plan）**，供方案确认及后续在 Codex 中逐项推进使用。  
-> **当前状态**：`v1.2.1（P0-1～P0-5）已完成实现、实测、本地打包并推送至 origin/main（tag v1.2.1，未发布线上 GitHub Release）；D-1～D-4 全案已敲定，v1.3.0 开发方案就绪待 Codex 执行`（基线 `v1.2.1`）  
-> **最后更新**：2026-12-03
+> **当前状态**：`基线 v1.2.1；v1.3.0 阶段 2A 四项已完成本地验收与本地检查点提交，最终二进制 14 项门禁通过；阶段 2B 尚未开始；动态 CPU 单次波动仍保留为已知边界；尚未推送或线上发布`
+> **最后更新**：2026-12-04
 
 ---
 
@@ -33,10 +33,10 @@
 | `P0-3` | **v1.2.1** | 关闭态（`Off`）置灰「冻结画面 / 复制画面」或统一反馈 | `[x]` | `src/app/control_window.cpp`, `src/app/app_host.cpp`, `src/core/i18n.h` |
 | `P0-4` | **v1.2.1** | 快捷键友好展示（替换 `OemPlus`/`OemMinus` 等枚举名） | `[x]` | `src/core/config.cpp`, `src/app/control_window.cpp` |
 | `P0-5` | **v1.2.1** | 托盘单击唤起设置、`TaskbarCreated` 自愈与单实例置前唤醒 | `[x]` | `src/platform/tray.*`, `src/app/main.cpp`, `src/app/app_host.cpp` |
-| `P1-0` | **v1.3.0 (2A)** | 浮窗随动按当前尺寸同比例缩放 + 单屏工作区比例上限（落地 `D-1`） | `[ ]` | `src/core/types.h`, `src/core/magnification_controller.*`, `src/app/app_host.*` |
-| `P1-3` | **v1.3.0 (2A)** | 放大窗直接操作闭环（可配置滚轮缩放 `D-3`、源区平移、右键菜单增强） | `[ ]` | `src/core/config.*`, `src/app/overlay_window.*`, `src/app/app_host.*`, `src/platform/tray.*` |
-| `P1-4` | **v1.3.0 (2A)** | 静止画面与冻结态按需渲染降频节能 | `[ ]` | `src/render/render_service.cpp` |
-| `P1-5` | **v1.3.0 (2A)** | 真正的高质量 Bicubic 着色器（替换 5 点微模糊） | `[ ]` | `src/render/render_service.cpp` |
+| `P1-0` | **v1.3.0 (2A)** | 浮窗随动按当前尺寸同比例缩放 + 单屏工作区比例上限（落地 `D-1`） | `[x]` | `src/core/types.h`, `src/core/magnification_controller.*`, `src/app/app_host.*` |
+| `P1-3` | **v1.3.0 (2A)** | 放大窗直接操作闭环（可配置滚轮缩放 `D-3`、源区平移、右键菜单增强） | `[x]` | `src/core/config.*`, `src/app/overlay_window.*`, `src/app/app_host.*`, `src/platform/tray.*` |
+| `P1-4` | **v1.3.0 (2A)** | 静止画面与冻结态按需渲染降频节能 | `[x]` | `src/capture/capture.h`, `src/capture/dxgi_capture.cpp`, `src/render/render_service.*` |
+| `P1-5` | **v1.3.0 (2A)** | 真正的高质量 Bicubic 着色器（替换 5 点微模糊） | `[x]` | `src/render/render_service.cpp` |
 | `P1-1` | **v1.3.0 (2B)** | 设置窗信息架构重构：2 列常用主区 + 2 个可折叠高级抽屉（落地 `D-2`） | `[ ]` | `src/app/control_window.*`, `src/core/i18n.h/.cpp` |
 | `P1-2` | **v1.3.0 (2B)** | 行为说明与非侵入式提示（原生 Tooltip + 槽位预览 + 状态栏场景短提示） | `[ ]` | `src/app/control_window.*`, `src/app/app_host.cpp`, `src/core/i18n.h/.cpp` |
 | `B-1` | Backlog | 跟随键盘焦点 / 文本插入点（仅在转向低视力辅助时评估） | `[-]` | — |
@@ -160,7 +160,48 @@
 
 ### 阶段 2A：核心交互、渲染画质与节能
 
-#### `[ ]` P1-0：浮窗随动同比例缩放与单屏工作区上限（落实 `D-1`）
+
+#### 2A 执行记录（2026-12-04，本地验收完成）
+
+- 基线：工作区起始干净，HEAD `85dc7d3`（v1.2.1 修复与已定稿方案）；基线核心测试 `5965/5965`。本轮不实施 2B 折叠布局/主题/Tooltip，不改变 24 个快捷键动作索引。
+- 顺序：P1-0 → P1-3 → P1-4 → P1-5；先运行失败回归，再最小实现，最后整体验收。所有 `verify_*.py`、`measure_perf.py`、`profile_cpu.py` 与设置窗截图脚本通过 `tests/_test_profile.py` 自动创建独立 `APPDATA`，测试配置留在忽略目录 `build/test-profiles/` 便于复查，原生崩溃也不需要写回用户配置。
+- 已实现文件：`core/magnification_controller.*`（不变基准同比例缩放与保留固定位置）、`core/config.*` / `types.h`（滚轮策略、精确平移）、`app/overlay_window.*` / `app_host.*`（源区/冻结漫游与真实跨进程穿透）、`platform/tray.*`（原生子菜单）、`app/control_window.*` / `core/i18n.h`（就地三档滚轮控件）、`capture/capture.h` / `dxgi_capture.cpp` / `render/render_service.*`（原生损伤元数据、按需呈现、真正 Bicubic）。
+- 五问复用链：①Windows 原生是否可做？②本地已有模块是否可复用？③已有依赖是否可做？④成熟公开实现能否复用？⑤是否有必要自建？结论：不新增运行依赖、组件库或服务；沿用现有 Win32/GDI+/D3D11 与控制器。
+
+| 条目 | 原生 / 本地能力与成熟实现核对 | 选择及理由 |
+|---|---|---|
+| P1-0 | 现有 Q16、SizePx、监视器 work rect、MagnificationController | 纯整数缩放函数 + AppHost 临时基准；尺寸变更复用控制器并可保留固定位置，避免另建几何服务 |
+| P1-3 | WM_MOUSEWHEEL/MK_CONTROL、鼠标捕获、SelectionController、原生 HMENU；现有冻结整屏纹理 | 复用现有分段按钮/命令与冻结快照。滚轮按消息修饰键过滤后累加，被拒绝手势不污染后续残量；冻结平移不写入固定选区 |
+| P1-4 | SnapshotMailbox、纹理 token、DXGI dirty/move rect、已有统计/计时 | 单靠 token 的计划假设被实测否定；接入原生损伤元数据，合并未消费历史并保守处理未知/旋转元数据，无 GPU/CPU 图像比对新管线 |
+| P1-5 | 现有 HLSL/Sampler/GetDimensions；标准 Catmull-Rom 算子 | 采用计划允许的标准可分离 4×4 核，代码短且每个邻域采样能直接夹紧；不引入独立采样组件，GPU 预算用实测验证 |
+
+- 根因链（源码与实测）：
+  - 浮窗跳大 ← 倍率变化触发适配选区 ← 手动尺寸被覆盖 ← 缺少跨倍率不变的逻辑基准；基准不随上限夹紧结果更新，解决回降不可恢复与舍入漂移。
+  - 源区拖动误移动窗口 ← 既有手势只有 move/resize ← 未区分图像导航与输出几何；新增 Shift/未绑定中键手势，冻结偏移只存在 AppHost 内，解冻/关闭清零，并限制在实际成功深拷贝的监视器范围。
+  - 静态 CPU 不降 ← DWM 相同像素呈现仍产生 token ← 逐 token 重绘继续触发呈现 ← 原路径不消费原生损伤信息。DXGI 空损伤集是有效“无像素变化”；读损伤 API 必须传有效缓冲区，不能用 NULL 探测尺寸。未消费帧的损伤合并，避免“源区更新后又发生无关更新”丢失；未知元数据回退整屏，旋转输出非空元数据保守回退该输出，不改旋转采样。
+  - 穿透时底层实际收不到点击/滚轮 ← 内核仍命中本进程窗口 ← 仅返回 HTTRANSPARENT 只处理同线程下层窗口 ← 旧注释把 layered 与 DirectComposition 当成不可共存。活动桌面实验确认：临时 `WS_EX_LAYERED | WS_EX_TRANSPARENT` + 原生 Alpha 255，同时保留 `WS_EX_NOREDIRECTIONBITMAP`，既保留实测源色 `(64,128,96)` 又向另一进程透传真实点击/滚轮；回到可操作态移除两位，透明度仍由 HLSL 控制。
+  - 旧 Bicubic 模糊 ← 实为中心/四邻域五点平均 ← 未使用三次重建核与源纹理 texel；替换为 4×4 Catmull-Rom，边缘所有 tap 夹紧至半 texel 内，颜色饱和夹紧，不改 Auto/Point/Bilinear 的选择契约。
+- 最终二进制完整功能实测：核心 `6144/6144`；`verify_v130.py --require-live-desktop` `56/56`、0 跳过，包含负坐标副屏工作区上限、3 次关闭重开与恢复默认后的实时滚轮行为。4×/8× 文字 + 高频图案的独立 Catmull-Rom 像素平均通道误差 `0.047/0.016`，最大误差均 1；最终该轮 GPU `0.175/0.039ms`，均小于 8ms。
+- 回归中定位的实际问题：隐藏放大窗不应保留临时 layered 输入样式；否则 DirectComposition 关闭后 UI 的计时器可能不再推进。修复为仅对可见窗启用，并在隐藏时移除；关闭重开、穿透后关闭重开和 15 次压力循环均通过。恢复默认遗漏同步运行时滚轮策略，先以实际滚动仍停在 4× 复现，再同步配置，复测滚动后为 5×。
+- 脚本修正与失败留档：旋转脚本沿用开启边框的配置，误差 `4.22` 仅来自蓝框；裁去 6px 后误差为 `0.00`、边缘为 `(46,158,255)`。共享 `verify_resolutions.seed_config()` 现关闭边框，旋转脚本误差 `0.00`。首次真实输入门禁的拖动/输入/光标恢复失败，在活动桌面重跑通过；原日志保留，不将输入未生效当作产品功能已验证。
+- 性能测量修正：早期脚本把缓存的状态栏帧计数直接除以当前墙钟区间，导致静态场景混入启动帧、动态帧率偏低；这些旧帧率仅保留作诊断，不作为最终性能结论。`measure_perf.py` 现按新 `ticks` 快照对齐帧计数与采样时间，少于两个新快照直接失败。最初动态 CPU `11.33%` 的失败日志保留；后续交替运行优化前后程序各三轮，同时报告中位数与范围。16ms 实时空闲等待下动态中位数 `53.975fps`，低于本轮采用的 `54fps` 检查值；改为最多 8ms 等待，为采集与合成留出余量，冻结仍为 20ms。新三轮动态 `55.20–55.86fps`，帧率检查通过。
+- 最终性能对照：同一 `800×600 / 4× / 60fps`、双屏静态遮盖与 60Hz 变化源；按需渲染前后各三轮交替测量，表中为中位数，括号为新程序范围。
+
+| 场景 | 优化前单核 CPU | 新程序单核 CPU | 优化前 / 新程序呈现率 |
+|---|---:|---:|---:|
+| 静态 | 5.85% | 0.78%（0.00–0.78%） | 55.72 / 0.00 fps |
+| 冻结 | 4.29% | 1.17%（1.17–2.34%） | 56.18 / 0.00 fps |
+| 60Hz 变化源 | 6.64% | 9.76%（3.52–11.72%） | 55.80 / 55.56 fps |
+
+- 性能边界：中位数预算检查通过，但新程序第 3 轮动态 CPU 样本 `11.72%` 超过 10%，该轮单次脚本退出 1；不能称每轮性能均通过或宣称动态 CPU 降低。旧程序动态范围 `6.25–10.16%` 也有超预算样本，动态开销波动的来源尚未归因。本项已验证的收益是静态与冻结不再重复呈现及 CPU 下降，不保证任何场景恒定 60fps 或每个 4 秒样本低于 10%。新程序空闲工作集 `33.61 MB`、关闭后 `2.32 MB`（中位数）。数据与逐轮退出码见 `build/v130-validation/perf-final-paired-samples.json` / `perf-final-paired-summary.json`，复现编排为 `python build/run_v130_perf_pairs.py`，底层仍复用 `tests/measure_perf.py --exe ... --label ...`。
+- **最终二进制全套验收通过**：8ms 版本 SHA-256 为 `4704876056de9018927729912931459e94af6aa659448f9daae8a6a7ed6fc24f`。其 14 项门禁均退出 0，且 `gates.json` 中每项 `binary_sha256` 都与该版本一致；覆盖 package、features、visual、双屏 Point/Bicubic、v110/v120/v121/v130、picker、runtime、stress、当前方向 rotation 与最终性能采样。核心测试 `6144/6144`、资源检查另行通过。首次真实输入回归曾因系统拒绝 `SetCursorPos` 失败（线程/输入桌面 `Default`、前台 `Mem Reduct`）；用户切回 Codex 后检测到 `SetCursorPos=TRUE`，重跑全部剩余门禁通过，真实拖动/输入、光标及剪贴板恢复均实测通过。失败原日志仍保留于 `features-input-denied-final-build.log`，不计作通过证据。
+- 最终单次 `python tests/measure_perf.py --label final` 的 7 项预算检查通过：静态 CPU `1.56%`、冻结 `0.00%`、动态 `5.47%` / `55.5fps`，空闲/关闭后工作集 `44.8/3.2 MB`。该次静态仍有约 `5fps` 的少量呈现，三轮对照的静态则均为 0；原生损伤的保守区域可能触发少量重绘，因此不宣称所有静态场景都绝对零呈现。此前动态 `11.72%` 的超预算样本与三轮范围仍有效，不能用最后一轮通过掩盖波动。
+- 产物一致性已核验：build、dist 和 ZIP 内 EXE 逐字节相同；EXE `1,447,424` 字节，`ScreenMagnifier-1.3.0-2A.zip` `592,269` 字节，7 档图标与清单有效。用户真实配置 SHA-256 与门禁前一致（见 `artifact-integrity.json`）；这不等于恢复历史丢失配置。本轮未提交、未推送、未发布，2B 未开始。
+- UI 实图自查：已在隔离配置下截取并检查 `settings-2A-zh.png` / `settings-2A-en.png`，新增滚轮三档在中英文中均可见。英文既有控件（如 Restore defaults、Rectangle、Launch at startup）仍出现省略号；既有脚本的“布局通过”只证明控件外框未越界，不能证明全部文字无省略。该项留给已定稿的 2B 布局工作，不把当前界面称为中英文零裁切。
+- API 参考链接：Microsoft Learn 的 [WM_NCHITTEST](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nchittest)、[Extended Window Styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles)、[SetLayeredWindowAttributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setlayeredwindowattributes)、[GetFrameDirtyRects](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/nf-dxgi1_2-idxgioutputduplication-getframedirtyrects)。本轮网页读取未成功，不把这些链接作为已在线核验的证据；Catmull-Rom 的正确性由独立 CPU 标量参考与真实 GPU 像素比对验证。
+
+#### `[x]` P1-0：浮窗随动同比例缩放与单屏工作区上限（落实 `D-1`）
+- **完成记录（2026-12-04）**：改动 `src/core/magnification_controller.h/.cpp`、`src/app/app_host.h/.cpp`；复用控制器提交尺寸并保留固定坐标。不变参考避免累积舍入漂移，单屏上限与 120px 下限成对夹紧。`./build.sh test` `6144/6144`；`python tests/verify_v130.py --require-live-desktop` `56/56`，验证 `400×300@4× → 500×375@5× → 400×300@4×`、撞上限回降恢复、负坐标副屏与固定窗模式保持尺寸；`verify_v120.py --require-live-desktop` 同步新约定后通过，0 跳过。
 - **实现要点**：
   - 在 `src/core/types.h`（或 `src/core/magnification_controller.h/.cpp`）新增纯函数：
     `SizePx scale_floating_lens_size(SizePx ref_size_px, Q16 ref_factor_q16, Q16 new_factor_q16, SizePx max_work_size_px, int max_ratio_pct = 70) noexcept;`
@@ -175,10 +216,11 @@
   - `tests/test_core.cpp` 覆盖同比例放大/缩小往返零漂移、超单屏 `70%` 工作区上限等比夹紧、降回倍率无损恢复、最小 `120px` 下限保护与负坐标多屏工作区选择。
   - `tests/verify_v130.py` 实机验证手动调小浮窗后连续缩放（含触及上限与回降）与固定窗跟随鼠标仍保尺寸不变。
 
-#### `[ ]` P1-3：放大窗直接操作闭环（含 `D-3` 可配置滚轮缩放 + 源区平移 + 右键菜单增强）
+#### `[x]` P1-3：放大窗直接操作闭环（含 `D-3` 可配置滚轮缩放 + 源区平移 + 右键菜单增强）
+- **完成记录（2026-12-04）**：改动 `src/core/config.*`、`types.h`、`app/overlay_window.*`、`app/app_host.*`、`app/control_window.*`、`platform/tray.*`、`core/i18n.h`。复用原生消息、鼠标捕获、冻结纹理与 HMENU；24 个动作索引不变。`./build.sh test` `6144/6144`；`python tests/verify_v130.py --require-live-desktop` `56/56`、0 跳过，覆盖三档持久化/高精度累积、固定/冻结平移的像素与恢复、中键绑定互斥、实际菜单及子菜单命令、真实跨进程点击/滚轮透传、恢复默认和关闭重开。`verify_features.py` 中英文布局、输入与滚动回归通过。
 - **1. 可配置滚轮缩放（`D-3`）**：
   - `src/core/config.h/.cpp` 新增 `WheelZoomMode { Direct, CtrlOnly, Disabled }` 及字段 `overlay_wheel_zoom`（默认 `Direct`），JSON 键 `"overlay_wheel_zoom"`（`"direct" | "ctrl" | "off"`），补齐 `validate()` / `from_json()` / `to_json()` 与核心单测。
-  - `src/app/overlay_window.h/.cpp` 新增 `on_wheel_zoom(int steps)` 回调；在 `WM_MOUSEWHEEL` 中仅于非穿透、非拖拽态处理，使用 `wheel_delta_accum_` 累积（满 `±WHEEL_DELTA` 发一步，兼容高精度触控板），交由 `AppHost` 按 `config_.overlay_wheel_zoom` 与 `VK_CONTROL` 状态判定是否执行 `step_factor(steps)`。
+  - `src/app/overlay_window.h/.cpp` 新增 `on_wheel_zoom(int steps)` 回调；在 `WM_MOUSEWHEEL` 中仅于非穿透、非拖拽态处理，先按同步的滚轮策略与消息中的 `MK_CONTROL` 过滤，再使用 `wheel_delta_accum_` 累积（满 `±WHEEL_DELTA` 发一步，兼容高精度触控板），交由 `AppHost::step_factor(steps)` 统一改变倍率；切换策略、恢复默认或拒绝手势时清除旧残量。
   - `src/app/control_window.cpp` 在「交互」卡增加 `滚轮缩放：[直接] [Ctrl+滚轮] [关闭]` 控件（在 2A 先就地接入或占位，2B 纳入新布局）。
 - **2. 采样源微调平移**：
   - 可操作态下按住 **`Shift + 左键拖动`**（以及当 `VK_MBUTTON` 未被绑定为快捷键时的**中键拖动**）平移采样源区域，不移动放大窗本身：
@@ -196,23 +238,25 @@
   - 核心单测覆盖 `WheelZoomMode` 持久化往返、高精度滚轮步进累加、源区平移定点换算与空洞夹紧。
   - 实机测试验证三种滚轮模式（直滚 / Ctrl+滚轮 / 关闭）、穿透态透传、`Shift+左键拖动` 固定选区与冻结态漫游、以及右键新增菜单项与子菜单命令。
 
-#### `[ ]` P1-4：静止画面与冻结态按需渲染降频节能
+#### `[x]` P1-4：静止画面与冻结态按需渲染降频节能
+- **完成记录（2026-12-04）**：改动 `src/capture/capture.h`、`dxgi_capture.cpp`、`src/render/render_service.*`；复用原生损伤、mailbox、参数与光标事件，不做 CPU 图像比对。`python tests/verify_v130.py --require-live-desktop` `56/56`，冻结不重复呈现、参数/平移/解冻仍刷新；`verify_runtime.py` `22/22`，`verify_stress.py` 15 次循环通过。三轮交替对照中，静态 CPU 中位数 `5.85% → 0.78%`，冻结 `4.29% → 1.17%`，两者均 0 重复呈现；动态 `55.56fps`。最终 `python tests/measure_perf.py --label final` 7 项预算检查通过（静态/冻结/动态 `1.56/0.00/5.47%`，动态 `55.5fps`）。动态最高样本 `11.72%` 的波动与静态可能有少量保守重绘的边界如上保留，不宣称每轮或所有机器都通过预算。
 - **背景与数据依据**：v1.2.1 实测 `measure_perf.py` 运行态单核 CPU 在 `6.56% ~ 10.31%` 波动（逼近 10% 预算门禁），主要原因是 [src/render/render_service.cpp](file:///d:/claude%20code/magnifier/src/render/render_service.cpp#L1838-L1938) 在冻结态或静态桌面无任何变化时仍按 `target_fps`（高刷屏可达 `165–180 fps`）空转执行 `render_frame()` + `Present()`。
 - **实现要点**：
   - 在 `RenderService::Impl` 中引入 `bool frame_dirty{true}`，以下任一条件置脏：
-    1. 任一输出捕获到新 `texture_token`；
+    1. 任一输出捕获到新 `texture_token`，且合并后的损伤与当前采样视口（含 Bicubic 的 2 源像素邻域）相交；未知损伤保守按整个输出处理，旋转屏非空元数据同样保守处理；
     2. `mailbox` 收到新 `RenderSnapshot`（含选区/倍率/状态/平移变化）；
     3. 窗口客户区尺寸变化或刚完成设备重建；
     4. `show_cursor` 开启且实时光标位置 / `HCURSOR` / 显示状态相对上一帧发生变化（冻结态不追踪实时光标）；
     5. 渲染参数变化（`show_border`、`opacity_pct`、`color_filter`、`show_crosshair`、`scale_filter`、`show_cursor`、`scale_cursor`、`frozen`）；
     6. 存在待处理的剪贴板复制请求；
     7. 首次进入非 `Off` 状态或尚需 `reassert_affinity`。
-  - 当 `!frame_dirty` 时跳过 `render_frame()` 与 `Present()`，改用轻量休眠（冻结态 `20ms`，实时静态态 `min(frame_budget, 16ms)`），保证鼠标/热键/桌面一动立刻在 1 帧内响应。
+  - 当 `!frame_dirty` 时跳过 `render_frame()` 与 `Present()`，改用轻量休眠（冻结态 `20ms`，实时静态态 `min(frame_budget, 8ms)`；由原定 16ms 缩短，为 60Hz 下的采集发布与合成留出余量），避免静止后恢复动态时多等一轮。
   - 兼顾既有验收脚本：检查 `tests/verify_stress.py`、`tests/verify_runtime.py`、`tests/measure_perf.py` 对 `frames_presented` / `present_fps` 的断言，确保在静态桌面下不会把“按需节能跳过重复帧”误判为“渲染卡死”（例如测试场景有窗口移动/闪烁或断言 `stage >= StageRendered` / 有内容变化时帧数递增）。
 - **验收标准**：
   - `python tests/measure_perf.py` 实测静态桌面与冻结态 CPU 占用稳定显著下降（留出充足 10% 门禁余量），同时动态窗口拖动/跟随鼠标保持满帧顺滑。
 
-#### `[ ]` P1-5：真正的高质量 Bicubic 采样着色器
+#### `[x]` P1-5：真正的高质量 Bicubic 采样着色器
+- **完成记录（2026-12-04）**：改动 `src/render/render_service.cpp`，复用 HLSL/Sampler/GetDimensions，替换五点平均为带半 texel 夹紧和颜色饱和的 4×4 Catmull-Rom。`python tests/verify_v130.py --require-live-desktop` 独立标量参考比对 4×/8× 文字与高频图案：平均误差 `0.047/0.016`、最大均 1，GPU `0.175/0.039ms < 8ms`；`python tests/verify_multimonitor.py --require-pixels --bicubic` 0 失败/0 跳过，270° 副屏误差 `0.74`，跨屏左右/整体 `0.64/0.71/1.05`，均低于既有阈值 2。Point 路径同场景仍为 `0.00`；未改变显示方向。
 - **实现要点**：
   - 替换 [src/render/render_service.cpp](file:///d:/claude%20code/magnifier/src/render/render_service.cpp#L158-L167) 的 5 点 `SampleSmoothed`，在 HLSL 中实现标准 **4×4 Catmull-Rom（或 9-tap 硬件双线性优化 Bicubic）** 采样函数：
     - 使用 `g_source.GetDimensions(tex_w, tex_h)` 获取真实源纹理尺寸，避免手传额外常量；
@@ -254,7 +298,7 @@
 - **关键工程要求**：
   - 折叠区收起时仅 `ShowWindow(SW_HIDE)`，绝不销毁子控件句柄；保留既有所有控件 ID。
   - 展开/收起切换时使用 `WM_SETREDRAW` 成批刷新，窗口高度按 `min(natural_h, work_h - 40)` 自动扩展/回缩且不越出工作区底部；超长时启用现有横竖双向滚动条。
-  - 中英文双语零裁切、零重叠；更新 `docs/settings.png` 展示默认紧凑折叠态（可酌情附说明）。
+  - 中英文双语零裁切、零省略号（顺带根治 2A 自查发现的英文 `Restore defaults` / `Rectangle` / `Launch at startup` 省略号问题）、零重叠；2B 完成后同步将 `tools/make_zip.py` 收口为正式版 `1.3.0`（移除 2A 预览提示）并更新 `docs/settings.png` 展示默认紧凑折叠态。
 - **对既有测试的影响**：
   - 同步更新 `tests/verify_features.py`、`tests/verify_v110.py`、`tests/verify_v120.py`、`tests/verify_v121.py`：在操作高级设置或快捷键控件前，先通过 `kIdToggleAdvanced` / `kIdToggleHotkeys` 展开对应折叠区；并新增折叠/展开、高度回缩、隐藏控件不可误点与中英切换零像素偏差的专项测试。
 
@@ -317,7 +361,28 @@
 
 ---
 
-## 七、验证记录与已知边界（v1.2.1，2026-12-03）
+## 七、验证记录与已知边界
+
+### v1.3.0-2A（2026-12-04）
+
+| 命令 / 检查 | 最终结果 |
+|---|---|
+| `./build.sh test` | `6144/6144` |
+| `./build.sh package`、`tools/check_resources.py`、产物一致性 | 构建成功；7 档图标与清单有效；build/dist/ZIP 内 EXE 相同 |
+| `verify_package.py` | 中文及空格路径解压启动、实际放大、退出 0；14 个真实 DLL 导入均为系统组件 |
+| `verify_features.py`、`verify_visual.py`、`verify_picker.py` | 通过；真实输入回归 0 失败；视觉 `5/5` |
+| `verify_multimonitor.py --require-pixels` / `--bicubic` | 均 0 失败、0 跳过；Point 误差均 0.00；Bicubic 副屏/跨屏整体 0.74/1.05 |
+| `verify_v110.py --require-live-cursor`、`verify_v120.py --require-live-desktop`、`verify_v121.py --require-live-desktop` | 全部通过；光标、剪贴板及隔离测试配置恢复通过 |
+| `verify_v130.py --require-live-desktop`、`verify_runtime.py` | `56/56`、0 跳过；`22/22` |
+| `verify_stress.py`、`verify_rotation.py` | 15 次显隐 + 拓扑广播通过；当前主屏方向 0° 误差 0.00；270° 路径由双屏脚本覆盖 |
+| `measure_perf.py --label final` | 最终 7 项检查通过；静态/冻结/动态单核 CPU 1.56/0.00/5.47%，动态 55.5fps |
+| 三轮交替性能对照 | 中位数预算通过；动态 CPU 范围 3.52–11.72%，一个单次样本超 10%，详见 2A 执行记录 |
+
+- 最终二进制哈希与 14 项门禁逐项一致，见 `build/v130-validation/gates.json`；本轮未切换分辨率或方向，未新增 90°/180° 实测覆盖。
+- 实际用户配置哈希与门禁前相同；历史 v1.2.1 配置恢复事故仍未解决，不以本轮隔离测试的成功恢复冒充找回历史原配置。
+- 英文既有控件仍有省略号，2B 布局及 Tooltip 尚未开始；本轮没有提交、推送或线上发布。
+
+### v1.2.1（2026-12-03）
 
 - 活动桌面：`Default`；主屏 `2560×1440 / 125% / 0°`，副屏 `1600×2560 / 150% / 270°`，副屏原点 `(-1600,-484)`。本轮没有切换分辨率/方向，90°/180° 不属于本轮实测范围。
 - 构建：`./build.sh test` 5965 checks passed；`./build.sh release`、`./build.sh package` 成功。本地 EXE `1,422,848` 字节；ZIP `ScreenMagnifier-1.2.1.zip`，资源为 7 档图标 + 1 清单；分发包 14 个真实导入均来自 Windows 系统。
@@ -337,3 +402,4 @@
 | 2026-12-03 | v1.2.1 / P0-1～P0-5 | 修复四形状内描边、单真源拖边与 Ctrl 比例反转、关闭态按钮禁用灰显与提示、标点/Num+ 解析、托盘与单实例；同步截图、包版本、文档与脚本。 | 5965 核心检查与上表活动双屏验收通过；性能波动与配置恢复事故如实记录；本地分发包完成、未线上发布 |
 | 2026-12-03 | D-1～D-3 定稿 & v1.3.0 方案敲定 | 写入 D-1（浮窗同比例缩放 + 70% 单屏工作区上限）、D-2（2 列常用主区 + 2 个可折叠抽屉）、D-3（可配置滚轮缩放三档）；拆定 v1.3.0 执行顺序为 2A（核心/渲染）→ 2B（折叠 UI/提示），修复 P0-5 记录排版错位。 | 文档定稿，未改动代码 |
 | 2026-12-03 | v1.2.1 本地提交 & 路线 A UI 视觉重构纳入 `P1-1` | v1.2.1 提交至本地 `main`（`fff7907`，`5965` 核测全过）；将路线 A 视觉重构细则补充进 `P1-1` 并拍板 `D-4`（极简暖白骨架为默认 + Fluent 浅色 / Fluent 深色 / 跟随系统 4 档可切换，附完整色板 Token）。 | `./build.sh test` 5965/5965 通过；`IMPROVEMENT_PLAN.md` 全案定稿 |
+| 2026-12-04 | v1.3.0 阶段 2A 本地验收完成 | 实现浮窗尺寸基准、可配置滚轮/源区与冻结平移、右键子菜单、按需渲染、DXGI 原生损伤与真正 Catmull-Rom；修复真实穿透、隐藏 layered 生命周期与恢复默认滚轮同步；测试及截图自动隔离 APPDATA。 | 最终 8ms 二进制 14 项门禁均通过且哈希一致，核心 6144、专项 56、运行时 22 项通过；最终性能 7 项通过，历史动态 CPU 单次 11.72% 超预算留档；2B 未开始，尚未提交/推送/发布 |

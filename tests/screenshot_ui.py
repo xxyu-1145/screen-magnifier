@@ -1,4 +1,6 @@
 """Screenshot the settings window and the region picker."""
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import os

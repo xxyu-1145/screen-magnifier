@@ -1608,6 +1608,69 @@ void test_v120_features() {
 
 }  // namespace
 
+void test_floating_zoom() {
+    using namespace mag;
+    const SizePx work{2560, 1400};
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 5*kQ16One, work) == SizePx{500, 375}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 4*kQ16One, work) == SizePx{400, 300}));
+    CHECK((scale_floating_lens_size({1000, 750}, 4*kQ16One, 10*kQ16One, work) == SizePx{1307, 980}));
+    CHECK((scale_floating_lens_size({1000, 750}, 4*kQ16One, 4*kQ16One, work) == SizePx{1000, 750}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, kQ16One, work) == SizePx{160, 120}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 10*kQ16One, {1600, 2520}) == SizePx{1000, 750}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 10*kQ16One, {100, 80}) == SizePx{100, 80}));
+    for (Q16 factor = kFactorMin; factor <= kFactorMax; factor += 8192) {
+        const auto s = scale_floating_lens_size({401, 301}, 4*kQ16One, factor, work);
+        CHECK(s.width >= 120 && s.height >= 120 && s.width <= 1792 && s.height <= 980);
+        CHECK((scale_floating_lens_size({401, 301}, 4*kQ16One, 4*kQ16One, work) == SizePx{401, 301}));
+    }
+    RecordingBus bus;
+    MagnificationController m(bus, {-1600, -484, 2560, 2076});
+    m.set({4*kQ16One, {400, 300}, false});
+    m.set_output_position({1800, 1500});
+    const PointPx position = m.output_position();
+    m.set({10*kQ16One, {1307, 980}, false}, true);
+    CHECK(m.output_position() == position);
+    m.resize_output({500, 375}, true);
+    CHECK(m.output_position() == position);
+    m.fit_output_to_selection({{0, 0, 320, 240}}, true);
+    CHECK(m.output_position() == position);
+}
+
+void test_overlay_interactions() {
+    using namespace mag;
+    for (auto mode : {WheelZoomMode::Direct, WheelZoomMode::CtrlOnly, WheelZoomMode::Disabled}) {
+        auto cfg = AppConfig::defaults();
+        cfg.overlay_wheel_zoom = mode;
+        auto decoded = AppConfig::defaults();
+        CHECK(from_json(to_json(cfg), decoded));
+        CHECK(decoded.overlay_wheel_zoom == mode);
+    }
+    auto cfg = AppConfig::defaults();
+    CHECK(from_json("{}", cfg));
+    CHECK(cfg.overlay_wheel_zoom == WheelZoomMode::Direct);
+    cfg.overlay_wheel_zoom = static_cast<WheelZoomMode>(42);
+    CHECK(validate(cfg, {0, 0, 1920, 1080}));
+    CHECK(cfg.overlay_wheel_zoom == WheelZoomMode::Direct);
+    int rem = 0;
+    CHECK(wheel_zoom_steps(WheelZoomMode::Direct, false, 60, rem) == 0 && rem == 60);
+    CHECK(wheel_zoom_steps(WheelZoomMode::Direct, false, 60, rem) == 1 && rem == 0);
+    CHECK(wheel_zoom_steps(WheelZoomMode::Direct, false, -300, rem) == -2 && rem == -60);
+    CHECK(wheel_zoom_steps(WheelZoomMode::CtrlOnly, false, 60, rem) == 0 && rem == 0);
+    CHECK(wheel_zoom_steps(WheelZoomMode::CtrlOnly, true, 240, rem) == 2 && rem == 0);
+    CHECK(wheel_zoom_steps(WheelZoomMode::Disabled, true, 120, rem) == 0 && rem == 0);
+    CHECK((source_pan_delta({20, -40}, 4*kQ16One) == PointPx{-5, 10}));
+    CHECK((source_pan_delta({1, -1}, 4*kQ16One) == PointPx{0, 0}));
+    CHECK((source_pan_delta({2, -2}, 4*kQ16One) == PointPx{-1, 1}));
+    CHECK((source_pan_delta({5, -5}, 81920) == PointPx{-4, 4}));
+    const std::vector<RectPx> monitors{{0, 0, 1000, 800}, {1000, -800, 1800, 0}};
+    CHECK((pan_source_rect({100, 100, 300, 300}, {-1000, 1000}, kQ16One, monitors) ==
+           RectPx{1100, -800, 1300, -600}));
+    CHECK((pan_source_rect({100, 100, 300, 300}, {10000, 10000}, kQ16One, monitors) ==
+           RectPx{0, 0, 200, 200}));
+    const std::vector<RectPx> joined{{-1000, 0, 0, 800}, {0, 0, 1000, 800}};
+    CHECK((pan_source_rect({-100, 100, 100, 300}, {}, kQ16One, joined) == RectPx{-100, 100, 100, 300}));
+}
+
 int main() {
     std::printf("=== magnifier core tests ===\n");
     test_shapes();
@@ -1627,6 +1690,8 @@ int main() {
     test_viewport();
     test_ratio_lock();
     test_output_edge_drag();
+    test_floating_zoom();
+    test_overlay_interactions();
     test_hotkey_text();
     test_selection_slots();
     test_interaction_state_machine();

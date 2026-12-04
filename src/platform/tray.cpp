@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstring>
 #include <iterator>
+#include <cwchar>
 
 namespace mag {
 namespace {
@@ -211,13 +212,34 @@ unsigned TrayIcon::show_overlay_menu(int screen_x, int screen_y) {
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) return 0;
 
+    AppendMenuW(menu, MF_STRING, CmdPickRegion, tr(Str::TrayPickRegion));
     AppendMenuW(menu, MF_STRING | (pass_through_checked_ ? MF_CHECKED : MF_UNCHECKED),
                 static_cast<UINT_PTR>(CmdTogglePassThrough), tr(Str::TrayClickThrough));
     AppendMenuW(menu, MF_STRING | (follow_cursor_checked_ ? MF_CHECKED : MF_UNCHECKED),
                 static_cast<UINT_PTR>(CmdToggleFollowCursor), tr(Str::TrayFollowCursor));
+    AppendMenuW(menu, MF_STRING | (floating_checked_ ? MF_CHECKED : MF_UNCHECKED),
+                CmdToggleFloating, tr(Str::FloatingLens));
     AppendMenuW(menu, MF_STRING | (frozen_checked_ ? MF_CHECKED : MF_UNCHECKED),
                 static_cast<UINT_PTR>(CmdToggleFreeze), tr(Str::TrayFreeze));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdCopyMagnified), tr(Str::TrayCopyImage));
+    HMENU presets = CreatePopupMenu();
+    if (presets) {
+        for (unsigned i = 0; i < kPresetCount; ++i) {
+            wchar_t label[40];
+            std::swprintf(label, 40, L"%g\u00d7", q16_to_double(presets_[i]));
+            AppendMenuW(presets, MF_STRING | (factor_ == presets_[i] ? MF_CHECKED : MF_UNCHECKED),
+                        CmdPreset1+i, label);
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(presets), tr(Str::TrayZoomPresets));
+    }
+    HMENU colors = CreatePopupMenu();
+    if (colors) {
+        const Str labels[] = {Str::ColorNormal, Str::ColorInvert, Str::ColorHighContrast};
+        for (unsigned i = 0; i < 3; ++i) AppendMenuW(colors, MF_STRING, CmdColorNormal+i, tr(labels[i]));
+        CheckMenuRadioItem(colors, CmdColorNormal, CmdColorContrast,
+                          CmdColorNormal+static_cast<unsigned>(color_filter_), MF_BYCOMMAND);
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(colors), tr(Str::TrayColorFilter));
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdSettings), tr(Str::TraySettings));
     AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(CmdToggle), tr(Str::TrayShowHide));

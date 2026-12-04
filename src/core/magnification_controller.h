@@ -47,12 +47,18 @@ SizePx first_run_output_size(SizePx shipped_default, SizePx desktop_px) noexcept
 RectPx resize_output_rect(RectPx origin, ResizeHandle handle, PointPx delta,
                           bool keep_aspect, RectPx bounds) noexcept;
 
+// Scale from an unchanged reference, never from a previously capped result.
+// Physical work-area bounds win if a tiny screen cannot fit the 120px minimum.
+SizePx scale_floating_lens_size(SizePx ref_size_px, Q16 ref_factor_q16,
+                                Q16 new_factor_q16, SizePx max_work_size_px,
+                                int max_ratio_pct = 70) noexcept;
+
 class MagnificationController {
 public:
     // Throws std::invalid_argument when `virtual_bounds_px` is empty.
     MagnificationController(IEventBus& bus, RectPx virtual_bounds_px);
 
-    void set(const MagnificationConfig& cfg);
+    void set(const MagnificationConfig& cfg, bool preserve_position = false);
     void set_factor(Q16 factor_q16);          // throws std::out_of_range
     Q16 select_preset(std::size_t index);     // throws std::out_of_range
 
@@ -61,11 +67,11 @@ public:
     void set_presets(const std::array<Q16, kPresetCount>& presets) noexcept;
     void step_factor(int steps);              // multiplicative ladder, no throw
 
-    void resize_output(SizePx size_px);       // throws std::out_of_range
+    void resize_output(SizePx size_px, bool preserve_position = false);
     // Adopt an already resolved drag rectangle without recentering or applying
     // the ratio lock a second time. Publishes one geometry change.
     void set_output_rect(RectPx rect_px);     // throws std::out_of_range
-    void step_output_size(Px dx, Px dy);
+    void step_output_size(Px dx, Px dy, bool preserve_position = false);
 
     void set_keep_aspect_ratio(bool keep);
 
@@ -80,7 +86,7 @@ public:
 
     // Recomputes the window size from the current selection and factor.
     // Used when the selection changes while "size follows source" is active.
-    void fit_output_to_selection(const SelectionConfig& sel);
+    void fit_output_to_selection(const SelectionConfig& sel, bool preserve_position = false);
 
     const MagnificationConfig& current() const noexcept { return config_; }
     const PointPx& output_position() const noexcept { return output_position_px_; }

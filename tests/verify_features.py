@@ -10,6 +10,8 @@ Run from the project root:  python tests/verify_features.py
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -493,6 +495,7 @@ def _run_feature_checks() -> int:
             u.SendMessageW(field, 0x0201, 0x0001, 0)      # click to focus
             u.SendMessageW(field, 0x0202, 0, 0)
             time.sleep(0.5)
+
 
             if u.GetForegroundWindow() != settings:
                 print("    SKIP: the settings window would not come to the front")

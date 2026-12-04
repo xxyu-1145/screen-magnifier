@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string>
+#include "core/config.h"
 
 namespace mag {
 
@@ -25,6 +26,10 @@ public:
         CmdToggleFollowCursor,
         CmdToggleFreeze,
         CmdCopyMagnified,
+        CmdToggleFloating,
+        CmdPreset1, CmdPreset2, CmdPreset3, CmdPreset4,
+        CmdColorNormal, CmdColorInvert, CmdColorContrast,
+        CmdLast = CmdColorContrast,
     };
 
     TrayIcon();
@@ -45,6 +50,12 @@ public:
     void set_follow_cursor_checked(bool checked) noexcept { follow_cursor_checked_ = checked; }
     void set_frozen_checked(bool checked) noexcept { frozen_checked_ = checked; }
     void set_pass_through_checked(bool checked) noexcept { pass_through_checked_ = checked; }
+    void set_overlay_options(const AppConfig& cfg) noexcept {
+        floating_checked_ = cfg.follow_cursor && cfg.follow_cursor_floating;
+        presets_ = cfg.presets;
+        factor_ = cfg.factor_q16;
+        color_filter_ = cfg.color_filter;
+    }
 
     // Shows the lightweight context menu for the interactive magnifier window,
     // reusing the same command ids as the tray menu. Returns 0 when cancelled.
@@ -71,6 +82,10 @@ private:
     bool follow_cursor_checked_{false};
     bool frozen_checked_{false};
     bool pass_through_checked_{false};
+    bool floating_checked_{false};
+    std::array<Q16, kPresetCount> presets_{};
+    Q16 factor_{kQ16One};
+    ColorFilter color_filter_{ColorFilter::Normal};
     std::wstring tooltip_;
 };
 

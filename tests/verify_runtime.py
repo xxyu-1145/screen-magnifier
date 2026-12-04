@@ -24,6 +24,8 @@ Exit code is the number of failed checks.
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -245,6 +247,7 @@ def launch():
 
 
 def main() -> int:
+    os.environ["MAG_DIAG"] = "1"
     print("=" * 74)
     print("Screen Magnifier - runtime acceptance")
     print("=" * 74)
@@ -297,7 +300,11 @@ def main() -> int:
         time.sleep(3)
         st = status(p.pid)
         measured = fps_of(st)
-        rep.add("renderer is presenting frames", measured > 5.0, f"{measured:.1f} fps")
+        stage = re.search(r"stage=(\d+)", st)
+        frames = re.search(r"frames=(\d+)", st)
+        rep.add("renderer has presented content (static scene may idle)",
+                bool(stage and frames and int(stage.group(1)) >= 5 and int(frames.group(1)) > 0),
+                f"{measured:.1f} fps; {stage.group(0) if stage else 'no stage'}")
 
         # --- magnification ---------------------------------------------------
         # The factor lives in the saved configuration, which is what the app is

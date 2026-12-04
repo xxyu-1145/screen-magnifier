@@ -29,6 +29,8 @@
 #include "core/hit_test.h"
 #include "core/magnification_controller.h"
 
+
+#include <cstdio>
 namespace mag {
 
 // Older Windows SDK headers predate this value; the OS itself has supported it
@@ -149,18 +151,32 @@ float ShapeDistance(float2 p, float4 r, float4 sp)
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-// Five-tap smoothing: more detail than a single bilinear fetch without the cost
-// of nine discrete samples. The tap offset comes from the screen-space
-// derivative of the UV, so it tracks the true texel footprint at any zoom.
-float3 SampleSmoothed(float2 uv)
+// Separable Catmull-Rom, tension 0.5: the actual 4x4 reconstruction kernel.
+float4 CubicWeights(float t)
 {
-    float2 texel = max(abs(ddx(uv)), abs(ddy(uv))) * 0.5;
-    float3 c = g_source.Sample(g_sampler, uv).rgb;
-    float3 n = g_source.Sample(g_sampler, uv + float2(0.0, -texel.y)).rgb;
-    float3 s = g_source.Sample(g_sampler, uv + float2(0.0,  texel.y)).rgb;
-    float3 w = g_source.Sample(g_sampler, uv + float2(-texel.x, 0.0)).rgb;
-    float3 e = g_source.Sample(g_sampler, uv + float2( texel.x, 0.0)).rgb;
-    return c * 0.4 + (n + s + w + e) * 0.15;
+    float t2 = t*t, t3 = t2*t;
+    return float4(-0.5*t+t2-0.5*t3, 1.0-2.5*t2+1.5*t3,
+                   0.5*t+2.0*t2-1.5*t3, -0.5*t2+0.5*t3);
+}
+
+float3 SampleBicubic(float2 uv)
+{
+    uint width, height;
+    g_source.GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float2 lo = 0.5/size, hi = 1.0-lo;
+    float2 p = clamp(uv, lo, hi)*size-0.5;
+    float2 base = floor(p), f = p-base;
+    float4 wx = CubicWeights(f.x), wy = CubicWeights(f.y);
+    float3 value = 0.0;
+    [unroll] for (int y = 0; y < 4; ++y)
+        [unroll] for (int x = 0; x < 4; ++x)
+        {
+            float2 tap = clamp((base+float2(x-1, y-1)+0.5)/size, lo, hi);
+            value += g_source.SampleLevel(g_sampler, tap, 0).rgb*wx[x]*wy[y];
+        }
+    // Cubic negative lobes must not escape the displayable colour range.
+    return saturate(value);
 }
 
 float4 PS(VSOut i) : SV_Target
@@ -182,7 +198,7 @@ float4 PS(VSOut i) : SV_Target
 
     float3 rgb = g_source.Sample(g_sampler, i.uv).rgb;
     if (shape_params.w > 0.5)
-        rgb = SampleSmoothed(i.uv);
+        rgb = SampleBicubic(i.uv);
 
     // Optional reading / accessibility colour filter (applied before crosshair
     // and border so UI guides remain readable).
@@ -313,6 +329,10 @@ struct RenderService::Impl {
     std::atomic<bool> show_cursor{true};
     std::atomic<bool> scale_cursor{true};
     std::atomic<bool> freeze_requested{false};
+    std::atomic<bool> redraw_requested{true};
+    bool frame_dirty{true};  // render-thread owned
+    CURSORINFO last_cursor{};
+    bool have_last_cursor{false};
     std::mutex copy_mutex;
     using CopyCallback = std::function<void(bool, int, int)>;
     std::vector<CopyCallback> copy_callbacks;
@@ -485,6 +505,10 @@ struct RenderService::Impl {
     }
 
     void release_frozen_textures() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex);
+            published_frozen_rects.clear();
+        }
         for (auto* tex : frozen_textures) {
             if (tex) tex->Release();
         }
@@ -590,6 +614,11 @@ struct RenderService::Impl {
             }
         }
         frozen_active = true;
+        {
+            std::lock_guard<std::mutex> lock(stats_mutex);
+            for (std::size_t i = 0; i < frozen_textures.size(); ++i)
+                if (frozen_textures[i]) published_frozen_rects.push_back(frozen_rects[i]);
+        }
         return true;
     }
 
@@ -747,6 +776,7 @@ struct RenderService::Impl {
     // the mutex -- so the reader never observes a half-updated struct and the
     // writer never pays for a lock per counter.
     mutable std::mutex stats_mutex;
+    std::vector<RectPx> published_frozen_rects;
     RenderStats stats{};
     RenderStats published{};
     std::string adapter_desc;
@@ -762,6 +792,7 @@ struct RenderService::Impl {
     // --- lifecycle ---------------------------------------------------------
 
     HRESULT create_device() {
+        frame_dirty = true;
         const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
         // BGRA support is mandatory for DirectComposition.
         const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -1098,6 +1129,7 @@ struct RenderService::Impl {
         const int w = pending_client_w.exchange(0);
         const int h = pending_client_h.exchange(0);
         if (w > 0 && h > 0) {
+            if (client_w != static_cast<UINT>(w) || client_h != static_cast<UINT>(h)) frame_dirty = true;
             // Record the size even when there is no swap chain yet: the window
             // may have been resized while the magnifier was off, and the next
             // create_composition() has to use the current size, not the one
@@ -1599,9 +1631,9 @@ struct RenderService::Impl {
         stats.frames_presented++;
     }
 
-    void update_fps() {
+    void update_fps(bool presented = true) {
         const auto now = std::chrono::steady_clock::now();
-        ++fps_window_frames;
+        if (presented) ++fps_window_frames;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  now - fps_window_start)
                                  .count();
@@ -1668,7 +1700,8 @@ void RenderService::set_target_fps(int fps) noexcept {
 }
 
 void RenderService::set_filter(ScaleFilter filter) noexcept {
-    impl_->filter = static_cast<int>(filter);
+    if (impl_->filter.exchange(static_cast<int>(filter)) != static_cast<int>(filter))
+        impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_exclude_from_capture(bool enable) noexcept {
@@ -1682,42 +1715,42 @@ void RenderService::set_exclude_from_capture(bool enable) noexcept {
 }
 
 void RenderService::set_show_border(bool enable) noexcept {
-    impl_->cfg.show_border = enable;
-    impl_->show_border.store(enable, std::memory_order_relaxed);
+    if (impl_->show_border.exchange(enable) != enable) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_opacity_pct(int pct) noexcept {
     const int clamped = std::clamp(pct, 20, 100);
-    impl_->cfg.window_opacity_pct = clamped;
-    impl_->opacity_pct.store(clamped, std::memory_order_relaxed);
+    if (impl_->opacity_pct.exchange(clamped) != clamped) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_color_filter(ColorFilter filter) noexcept {
-    impl_->cfg.color_filter = filter;
-    impl_->color_filter.store(static_cast<int>(filter), std::memory_order_relaxed);
+    if (impl_->color_filter.exchange(static_cast<int>(filter)) != static_cast<int>(filter))
+        impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_show_crosshair(bool enable) noexcept {
-    impl_->cfg.show_crosshair = enable;
-    impl_->show_crosshair.store(enable, std::memory_order_relaxed);
+    if (impl_->show_crosshair.exchange(enable) != enable) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_show_cursor(bool enable) noexcept {
-    impl_->cfg.show_cursor = enable;
-    impl_->show_cursor.store(enable, std::memory_order_relaxed);
+    if (impl_->show_cursor.exchange(enable) != enable) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_scale_cursor(bool enable) noexcept {
-    impl_->cfg.scale_cursor = enable;
-    impl_->scale_cursor.store(enable, std::memory_order_relaxed);
+    if (impl_->scale_cursor.exchange(enable) != enable) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 void RenderService::set_frozen(bool frozen) noexcept {
-    impl_->freeze_requested.store(frozen, std::memory_order_release);
+    if (impl_->freeze_requested.exchange(frozen) != frozen) impl_->redraw_requested.store(true, std::memory_order_release);
 }
 
 bool RenderService::is_frozen() const noexcept {
     return impl_->freeze_requested.load(std::memory_order_acquire);
+}
+
+std::vector<RectPx> RenderService::frozen_monitor_rects() const {
+    std::lock_guard<std::mutex> lock(impl_->stats_mutex);
+    return impl_->published_frozen_rects;
 }
 
 void RenderService::request_copy_to_clipboard(std::function<void(bool ok, int width, int height)> on_done) {
@@ -1797,9 +1830,12 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
     while (!stop_token.stop_requested() && !impl_->stop_requested.load()) {
         try {
             ++impl_->stats.loop_ticks;
+            impl_->frame_dirty |= impl_->redraw_requested.exchange(false, std::memory_order_acquire);
             SnapshotMailbox::Entry entry{};
             if (impl_->mailbox->take_latest(entry, last_seq)) {
                 snap = entry.snapshot;
+                ++impl_->stats.snapshot_updates;
+                impl_->frame_dirty = true;
                 have_snapshot = true;
                 impl_->stats.consumed_sequence = entry.sequence;
                 impl_->stats.consumed_state =
@@ -1817,17 +1853,21 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                 Impl::complete_copy_callbacks(impl_->take_copy_callbacks(), false, 0, 0);
                 if (impl_->device) impl_->release_all();
                 impl_->stats.stage = RenderStats::StageIdle;
+                impl_->stats.present_fps = 0;
+                impl_->fps_window_frames = 0;
+                impl_->fps_window_start = std::chrono::steady_clock::now();
                 impl_->publish_stats();
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;
             }
 
+            const bool was_initialized = impl_->device != nullptr;
             if (const char* failure = ensure_initialized()) {
                 impl_->release_all();
                 impl_->stats.stage = RenderStats::StageInitFailed;
                 throw RenderInitError(failure);
             }
-            impl_->stats.stage = RenderStats::StageInitialized;
+            if (!was_initialized) impl_->stats.stage = RenderStats::StageInitialized;
 
             const bool want_freeze = impl_->freeze_requested.load(std::memory_order_acquire);
             if (!want_freeze) {
@@ -1869,6 +1909,16 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                         impl_->tile_owners.resize(idx + 1, nullptr);
                     }
                     if (impl_->tile_tokens[idx] != frame->texture_token) {
+                        ++impl_->stats.capture_updates;
+                        const auto view = compute_viewport(snap.selection, snap.magnification).src_sub_rect_px;
+                        const auto sel = snap.selection.bounds_px;
+                        // Two source pixels cover the entire bicubic footprint.
+                        const RectPx visible{sel.left+view.left-2, sel.top+view.top-2,
+                                              sel.left+view.right+2, sel.top+view.bottom+2};
+                        const RectPx damage = frame->damage_known ? frame->damage_rect_px : frame->desktop_rect_px;
+                        impl_->stats.last_damage_px = damage;
+                        impl_->stats.last_damage_known = frame->damage_known;
+                        impl_->frame_dirty |= !impl_->tile_textures[idx] || intersects(visible, damage);
                         // Retire through the owner: the backend's cache may
                         // still be holding this token's texture.
                         if (impl_->tile_owners[idx] &&
@@ -1899,6 +1949,7 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                     }
                 }
                 if (want_freeze) {
+                    impl_->frame_dirty = true;
                     if (impl_->capture_frozen_snapshot(snap)) {
                         impl_->freeze_retry_count = 0;
                     } else if (++impl_->freeze_retry_count >= RenderService::Impl::kMaxFreezeRetries) {
@@ -1909,8 +1960,42 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                 }
             }
 
+            // Desktop duplication omits pointer-only updates. A live cursor
+            // can therefore dirty the composed view without a new tile token.
+            if (impl_->show_cursor.load() && !impl_->frozen_active) {
+                CURSORINFO ci{};
+                ci.cbSize = sizeof(ci);
+                const bool have = ::GetCursorInfo(&ci) != FALSE;
+                if (have != impl_->have_last_cursor || (have &&
+                    (ci.flags != impl_->last_cursor.flags || ci.hCursor != impl_->last_cursor.hCursor ||
+                     ci.ptScreenPos.x != impl_->last_cursor.ptScreenPos.x ||
+                     ci.ptScreenPos.y != impl_->last_cursor.ptScreenPos.y))) {
+                    impl_->frame_dirty = true;
+                    ++impl_->stats.cursor_updates;
+                }
+                impl_->have_last_cursor = have;
+                impl_->last_cursor = ci;
+            }
+            {
+                std::lock_guard<std::mutex> lock(impl_->copy_mutex);
+                impl_->frame_dirty |= !impl_->copy_callbacks.empty();
+            }
+            impl_->frame_dirty |= impl_->reassert_affinity;
+            if (!impl_->frame_dirty) {
+                ++impl_->stats.frames_skipped;
+                impl_->poll_gpu_time();
+                impl_->update_fps(false);
+                impl_->publish_stats();
+                const int fps = std::max(15, impl_->target_fps.load());
+                // Leave headroom within a 60Hz frame for capture publication
+                // and composition; a full-frame idle sleep can miss that slot.
+                const auto sleep_us = impl_->frozen_active ? 20000 : std::min(1000000/fps, 8000);
+                std::this_thread::sleep_for(std::chrono::microseconds(sleep_us));
+                continue;
+            }
             impl_->stats.stage = RenderStats::StageCaptured;
             const bool rendered = impl_->render_frame(snap);
+            impl_->frame_dirty = !rendered;
             impl_->stats.stage = RenderStats::StageRendered;
             auto copy_callbacks = rendered ? impl_->take_copy_callbacks()
                                            : std::vector<Impl::CopyCallback>{};
@@ -1924,6 +2009,7 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                 const bool copied = impl_->copy_backbuffer_to_clipboard(op, cw, ch);
                 Impl::complete_copy_callbacks(std::move(copy_callbacks), copied, cw, ch);
             }
+            const auto frames_before = impl_->stats.frames_presented;
             impl_->present();
             impl_->stats.stage = RenderStats::StagePresented;
             // Second half of the affinity transition described in
@@ -1935,7 +2021,7 @@ RenderExitReason RenderService::run(std::stop_token stop_token) {
                     impl_->cfg.hwnd,
                     impl_->cfg.exclude_from_capture ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
             }
-            impl_->update_fps();
+            impl_->update_fps(impl_->stats.frames_presented != frames_before);
             impl_->pace();
             impl_->publish_stats();
             consecutive_failures = 0;

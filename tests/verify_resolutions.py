@@ -31,6 +31,8 @@ windows rearrange; do not use the machine while it runs.
 
 from __future__ import annotations
 
+import _test_profile  # isolate APPDATA before resolving config paths
+
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -384,6 +386,8 @@ def seed_config(factor: int, win_x: int, win_y: int) -> None:
     # See verify_visual.py: exclusion would hide the window from the screenshot.
     cfg["exclude_self_from_capture"] = False
     cfg["show_cursor"] = False
+    # This compares source pixels; visible/frozen outlines are checked in v121.
+    cfg["show_border"] = False
     CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 
