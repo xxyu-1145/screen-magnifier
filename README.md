@@ -1,6 +1,6 @@
 # 屏幕放大镜 · Screen Magnifier
 
-> **v1.3.0 已正式发布**：包含浮窗同比例缩放、可配置滚轮缩放、源区/冻结漫游、按需渲染节能、4×4 Catmull-Rom 双三次采样、两列折叠布局、四档实时主题与原生行为提示；便携包已在 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/tag/v1.3.0) 发布，完整实测与边界见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
+> **v1.3.1 已正式发布**：在 v1.3.0（浮窗同比例缩放、可配置滚轮缩放、源区/冻结漫游、按需渲染节能、4×4 Catmull-Rom 双三次采样、两列折叠布局、四档实时主题与原生行为提示）基础上，彻底修复展开大量控件连续滚动时的花屏残影并补齐高精度滚轮支持；便携包已在 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/tag/v1.3.1) 发布，完整实测与边界见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
 
 - 可操作态的滚轮默认直接缩放，也可选 Ctrl+滚轮或关闭；穿透态真实点击和滚轮交给底层程序。
 - Shift+左键拖动平移采样区；中键未绑定为快捷键时也可拖动。冻结时临时浏览已冻结屏幕，解冻/关闭清除偏移，不覆盖固定选区。
@@ -59,7 +59,7 @@
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载 `ScreenMagnifier-1.3.0.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
+前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载 `ScreenMagnifier-1.3.1.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
 
 ### 从源码运行
 
@@ -150,7 +150,7 @@ tests/          6178 项核心单元测试与多套真实桌面端到端验收�
 
 ```bash
 python -m pip install ziglang
-./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.3.0.zip
+./build.sh package      # 生成 dist/ScreenMagnifier.exe 与 dist/ScreenMagnifier-1.3.1.zip
 ./build.sh release      # 生成 build/magnifier.exe
 ./build.sh console      # 带控制台的发布版，便于诊断输出
 ./build.sh test         # 构建并运行 6178 项核心检查
@@ -163,7 +163,7 @@ python -m pip install ziglang
 | 产物 | 说明 |
 |---|---|
 | `ScreenMagnifier.exe` | 独立单文件可执行程序（约 1.4 MB），内嵌 7 档图标与 `PerMonitorV2` / `asInvoker` 清单 |
-| `ScreenMagnifier-1.3.0.zip` | 便携分发包（约 0.57 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
+| `ScreenMagnifier-1.3.1.zip` | 便携分发包（约 0.59 MB），内含 `ScreenMagnifier.exe` 与带 UTF-8 BOM 的中文 `README.txt` |
 
 所有导入 DLL（`d3d11`、`dxgi`、`dcomp`、`gdiplus`、`comctl32`、`kernel32`、UCRT 等）均为 Windows 10/11 系统自带，无需附带额外运行库；`D3DCompile` 在运行时从 `d3dcompiler_47.dll` 动态加载。设置环境变量 `MAG_DIAG=1` 可在状态栏附加内部帧计数与桌面几何诊断信息。
 
@@ -175,6 +175,7 @@ python -m pip install ziglang
 ./build.sh test                                      # 6178 项核心领域单元测试
 python tests/verify_v120.py --require-live-desktop   # v1.2.0 全量验收（布局/双轴滚动/解绑/冻结像素/CF_DIB/浮窗）
 python tests/verify_v130.py --require-live-desktop   # 2A/2B 行为、布局、主题与像素验收（自动隔离 APPDATA）
+python tests/verify_v131.py --require-live-desktop   # v1.3.1 连续滚动无花屏像素回归（147 项 / 56 像素场景）
 python tests/verify_v121.py --require-live-desktop   # v1.2.1 修复验收（边框像素/拖边锚点/按钮/录键/托盘恢复/单实例）
 python tests/verify_v110.py --require-live-cursor    # v1.1.0 快捷键、跟随鼠标、指针叠加与自启/静默启动
 python tests/verify_multimonitor.py --require-pixels # 非对称多屏框选、空洞吸附、270° 旋转与跨屏接缝像素比对
@@ -191,6 +192,10 @@ python tools/check_resources.py dist/ScreenMagnifier.exe # 校验嵌入图标与
 ```
 
 更多版本验收记录与演进细节见 [docs/STATUS.md](docs/STATUS.md) 与 [docs/ROADMAP.md](docs/ROADMAP.md)。
+
+### 正式 v1.3.1 热修实测（2026-12-04）
+
+修复设置窗展开 142 个子控件连续滚动时的脏 `BitBlt` 搬移与未重绘花屏（`DeferWindowPos(..., SWP_NOCOPYBITS | SWP_NOREDRAW)` + 稳定布局后统一 `RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)`，不引入 `WS_EX_COMPOSITED`），并补齐竖向边界夹紧与高精度滚轮累加。`verify_v131.py` 147/147 全过（56/56 像素场景均值与最大通道误差均为 `0`），同一最终 EXE（`1,463,808` 字节，ZIP `600,094` 字节）通过 6178 项核心单测、v130 261/261、运行时 22/22 与 14/14 活动桌面门禁；隐藏托盘空闲 CPU 0.00%，性能 7/7 通过。详细数据与保留的历史边界见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
 
 ### 正式 v1.3.0 本地实测（2026-12-04）
 

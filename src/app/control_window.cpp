@@ -824,6 +824,8 @@ struct ControlWindow::Impl {
     // see layout_controls(), which owns the arithmetic.
     int scroll_x{0};
     int scroll_y{0};
+    int wheel_remainder_x{0};
+    int wheel_remainder_y{0};
     // True while the factor box owns the keyboard. The window syncs several
     // times a second, which would otherwise overwrite the number as it is typed.
     bool factor_editing{false};
@@ -1310,10 +1312,14 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     s.content_height = natural_h;
     s.scroll_x = std::clamp(s.scroll_x,0,std::max(0,natural-client_w));
     s.scroll_y = std::clamp(s.scroll_y,0,std::max(0,natural_h-client_h));
+    if (natural <= client_w) s.wheel_remainder_x = 0;
+    if (natural_h <= client_h) s.wheel_remainder_y = 0;
     const int dx = -s.scroll_x, dy = -s.scroll_y;
     s.fields.clear();
     s.rails.clear();
     s.card_count = 0;
+    std::vector<std::pair<HWND, RECT>> positions;
+    positions.reserve(160);
     auto place = [&](HWND h, int x, int y, int w, int height) {
         if (!h) return;
         wchar_t cls[16]{};
@@ -1328,9 +1334,13 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
             SelectObject(field_dc,old);
             ReleaseDC(h,field_dc);
             const int text_h=std::min(height-px(4),static_cast<int>(tm.tmHeight)+px(2));
-            MoveWindow(h,x+px(8),y+(height-text_h)/2,std::max(1,w-px(16)),text_h,TRUE);
+            x += px(8);
+            y += (height-text_h)/2;
+            w = std::max(1,w-px(16));
+            height = text_h;
             SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,0);
-        } else MoveWindow(h,x,y,std::max(1,w),std::max(1,height),TRUE);
+        }
+        positions.push_back({h,{x,y,x+std::max(1,w),y+std::max(1,height)}});
     };
     auto segments = [&](HWND* buttons, int count, int x, int y, int w, int height) {
         const int inset=px(2), step_gap=px(2);
@@ -1471,6 +1481,24 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
         x+=px(widths[i])+gap;
     }
 
+    // Never copy pixels between overlapping old/new child positions. Defer
+    // every move without painting, then repaint the complete tree once below.
+    constexpr UINT position_flags =
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW;
+    HDWP batch = BeginDeferWindowPos(static_cast<int>(positions.size()));
+    for (const auto& [control, rect] : positions) {
+        if (!batch) break;
+        batch = DeferWindowPos(batch, control, nullptr, rect.left, rect.top,
+                              rect.right-rect.left, rect.bottom-rect.top, position_flags);
+    }
+    if (!batch || !EndDeferWindowPos(batch)) {
+        // A failed DeferWindowPos invalidates the entire batch; do not end it
+        // or lose earlier queued moves. Replay all positions without copying.
+        for (const auto& [control, rect] : positions)
+            SetWindowPos(control, nullptr, rect.left, rect.top,
+                         rect.right-rect.left, rect.bottom-rect.top, position_flags);
+    }
+
     // The scrollbars mirror the scroll math above. Avoid calling SetScrollInfo
     // when a bar is not needed, because Win32 treats nMax as inclusive and
     // would transiently show the bar and trigger nested WM_SIZE cycles.
@@ -1520,8 +1548,15 @@ void ControlWindow::layout_controls(int client_w, int client_h, bool resize_wind
     }
     s.laying_out = false;
     GetClientRect(hwnd_, &live);
-    if (live.right!=client_w || live.bottom!=client_h)
+    if (live.right!=client_w || live.bottom!=client_h) {
         layout_controls(live.right,live.bottom,false);
+    } else {
+        // All layout callers (scroll, resize, DPI and retranslation) share one
+        // complete repaint. Hidden/drawer-batched windows remain hidden.
+        const UINT flags = RDW_INVALIDATE | RDW_ALLCHILDREN |
+                           (IsWindowVisible(hwnd_) ? RDW_UPDATENOW : 0);
+        RedrawWindow(hwnd_, nullptr, nullptr, flags);
+    }
 }
 
 // ===========================================================================
@@ -1757,6 +1792,7 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             break;
 
         case WM_VSCROLL: {
+            s.wheel_remainder_y = 0;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             const int line = scaled(26, dpi_for(hwnd));
@@ -1777,14 +1813,17 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
                 case SB_THUMBPOSITION: target = static_cast<int>(si.nTrackPos); break;
                 default: break;
             }
+            const int max_y =
+                std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage) + 1);
+            target = std::clamp(target, 0, max_y);
             if (target == s.scroll_y) return 0;
-            s.scroll_y = std::max(0, target);
+            s.scroll_y = target;
             layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
-            InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
 
         case WM_HSCROLL: {
+            s.wheel_remainder_x = 0;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             const int line = scaled(36, dpi_for(hwnd));
@@ -1811,30 +1850,10 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             if (target == s.scroll_x) return 0;
             s.scroll_x = target;
             layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
-            InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
 
-        case WM_MOUSEHWHEEL: {
-            SCROLLINFO si{};
-            si.cbSize = sizeof(si);
-            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-            GetScrollInfo(hwnd, SB_HORZ, &si);
-            const int scroll_max =
-                std::max(0, static_cast<int>(si.nMax) - static_cast<int>(si.nPage) + 1);
-            if (scroll_max <= 0) break;
-            const int ticks = static_cast<short>(HIWORD(wparam)) / WHEEL_DELTA;
-            const int step = scaled(36, dpi_for(hwnd)) * 3;
-            const int next = std::clamp(s.scroll_x + ticks * step, 0, scroll_max);
-            if (next == s.scroll_x) return 0;
-            s.scroll_x = next;
-            RECT rc{};
-            GetClientRect(hwnd, &rc);
-            layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
-            InvalidateRect(hwnd, nullptr, TRUE);
-            return 0;
-        }
-
+        case WM_MOUSEHWHEEL:
         case WM_MOUSEWHEEL: {
             // The wheel reaches the focused window; scroll vertically by
             // default, or horizontally when Shift is held or only horizontal
@@ -1844,39 +1863,48 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             vsi.cbSize = sizeof(vsi);
             vsi.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
             GetScrollInfo(hwnd, SB_VERT, &vsi);
-            const int v_max =
-                std::max(0, static_cast<int>(vsi.nMax) - static_cast<int>(vsi.nPage) + 1);
-            const bool v_anywhere = s.scroll_y > 0 || s.scroll_y < v_max;
+            const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            const int v_max = (style & WS_VSCROLL) ?
+                std::max(0, static_cast<int>(vsi.nMax) - static_cast<int>(vsi.nPage) + 1) : 0;
 
             SCROLLINFO hsi{};
             hsi.cbSize = sizeof(hsi);
             hsi.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
             GetScrollInfo(hwnd, SB_HORZ, &hsi);
-            const int h_max =
-                std::max(0, static_cast<int>(hsi.nMax) - static_cast<int>(hsi.nPage) + 1);
-            const bool h_anywhere = s.scroll_x > 0 || s.scroll_x < h_max;
-
-            const int ticks = static_cast<short>(HIWORD(wparam)) / WHEEL_DELTA;
-            if ((shift_held && h_anywhere) || (!v_anywhere && h_anywhere)) {
-                const int step = scaled(36, dpi_for(hwnd)) * 3;
-                s.scroll_x = std::clamp(s.scroll_x - ticks * step, 0, h_max);
-            } else if (v_anywhere) {
-                const int step = scaled(26, dpi_for(hwnd)) * 3;
-                s.scroll_y = std::clamp(s.scroll_y - ticks * step, 0, v_max);
-            } else {
-                break;
+            const int h_max = (style & WS_HSCROLL) ?
+                std::max(0, static_cast<int>(hsi.nMax) - static_cast<int>(hsi.nPage) + 1) : 0;
+            const bool native_horizontal = message == WM_MOUSEHWHEEL;
+            const bool horizontal = native_horizontal ||
+                ((shift_held || v_max <= 0) && h_max > 0);
+            int& remainder = horizontal ? s.wheel_remainder_x : s.wheel_remainder_y;
+            (horizontal ? s.wheel_remainder_y : s.wheel_remainder_x) = 0;
+            int& position = horizontal ? s.scroll_x : s.scroll_y;
+            const int limit = horizontal ? h_max : v_max;
+            // Normalise both wheel messages to positive = right/down, so an
+            // axis/gesture change cannot reuse a residual in the wrong direction.
+            const int delta = static_cast<short>(HIWORD(wparam)) * (native_horizontal ? 1 : -1);
+            if (limit <= 0 || (delta < 0 && position <= 0) ||
+                (delta > 0 && position >= limit)) {
+                remainder = 0;
+                return 0;
             }
+            if ((delta < 0 && remainder > 0) || (delta > 0 && remainder < 0)) remainder = 0;
+            const int ticks = wheel_zoom_steps(WheelZoomMode::Direct, false, delta, remainder);
+            if (!ticks) return 0;
+            const int step = scaled(horizontal ? 36 : 26, dpi_for(hwnd)) * 3;
+            const int next = std::clamp(position + ticks * step, 0, limit);
+            if (next == 0 || next == limit) remainder = 0;
+            if (next == position) return 0;
+            position = next;
             RECT rc{};
             GetClientRect(hwnd, &rc);
             layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
-            InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
 
         case WM_SIZE:
             if (wparam != SIZE_MINIMIZED) {
                 layout_controls(LOWORD(lparam), HIWORD(lparam), false);
-                InvalidateRect(hwnd, nullptr, TRUE);
             }
             return 0;
 
@@ -1889,7 +1917,6 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
             RECT rc{};
             GetClientRect(hwnd, &rc);
             layout_controls(static_cast<int>(rc.right), static_cast<int>(rc.bottom), false);
-            InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         }
 
@@ -2660,7 +2687,6 @@ void ControlWindow::retranslate() {
     GetClientRect(hwnd_, &rc);
     layout_controls(rc.right > 0 ? static_cast<int>(rc.right) : s.content_width,
                     static_cast<int>(rc.bottom), false);
-    InvalidateRect(hwnd_, nullptr, TRUE);
 }
 
 // ===========================================================================

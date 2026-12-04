@@ -20,6 +20,7 @@ Acceptance harnesses, each of which launches the real executable:
 ```bash
 python tests/verify_v120.py       # v1.2.0 features (--require-live-desktop on active desktop)
 python tests/verify_v130.py --require-live-desktop # 2A pixels + 2B drawers/themes/native tooltips/real typography regressions
+python tests/verify_v131.py --require-live-desktop # P0-6 continuous-scroll pixels, precision wheels, hidden HWNDs
 python tests/verify_v121.py --require-live-desktop # v1.2.1 border/drag/buttons/hotkeys/tray/single-instance regressions
 python tests/verify_v110.py       # v1.1.0 hotkeys, follow cursor, autostart (--require-live-cursor)
 python tests/verify_multimonitor.py # asymmetric multi-monitor (--require-pixels)
@@ -73,7 +74,7 @@ python tools/check_resources.py   # what the shell sees in a built executable
 
 ## Stage 2A test discipline (2026-12-04)
 
-Every standalone acceptance/performance script imports `tests/_test_profile.py` before resolving config paths; never remove this isolation. The current local package is `1.3.0`. Stage 2B adds two default-collapsed drawers (1250 advanced / 1251 hotkeys), preserving all child handles, control IDs and 0..23 hotkey indices. Tests that operate advanced/hotkey controls must reveal the drawer via `tests/_settings_ui.py` first. Do not remove hidden-control command guards to make an old harness pass. `0 fps` can be valid demand rendering: assert presented content/stage/heartbeat or animate a controlled source, not a minimum rate on a static desktop. `python tests/verify_multimonitor.py --require-pixels --bicubic` additionally covers the cubic path. Do not assume HTTRANSPARENT alone routes input across processes, or that a new DXGI token always contains changed source pixels.
+Every standalone acceptance/performance script imports `tests/_test_profile.py` before resolving config paths; never remove this isolation. The current local package is `1.3.1`; the published release remains `1.3.0`. Stage 2B adds two default-collapsed drawers (1250 advanced / 1251 hotkeys), preserving all child handles, control IDs and 0..23 hotkey indices. Tests that operate advanced/hotkey controls must reveal the drawer via `tests/_settings_ui.py` first. Do not remove hidden-control command guards to make an old harness pass. `0 fps` can be valid demand rendering: assert presented content/stage/heartbeat or animate a controlled source, not a minimum rate on a static desktop. `python tests/verify_multimonitor.py --require-pixels --bicubic` additionally covers the cubic path. Do not assume HTTRANSPARENT alone routes input across processes, or that a new DXGI token always contains changed source pixels.
 
 Stage 2A local acceptance is complete: 6144 core checks, 56 stage 2A checks, 22 runtime checks and all 14 acceptance gates passed for the same final binary. Keep gate hashes with the evidence. Performance sampling must align fresh diagnostic snapshots with their observation times; a cached initial status counter gives a false frame rate. Preserve the historical 11.72% dynamic CPU outlier. The historical 2A English label ellipses motivated 2B; current typography tests measure GDI+ button text and native EDIT/STATIC fonts, separately from scroll-canvas reachability.
 

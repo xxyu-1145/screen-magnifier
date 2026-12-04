@@ -257,7 +257,8 @@ def main():
             ("60Hz changing scene presents >=54fps", dynamic["observed_present_fps"] >= 54),
             ("off working set <50MB", off["working_set_mb"] < 50),
         ]
-        output = Path(__file__).resolve().parent.parent/"build"/"v130-validation"
+        output = Path(os.environ.get("MAG_VALIDATION_DIR",
+                      Path(__file__).resolve().parent.parent/"build"/"v130-validation"))
         output.mkdir(parents=True, exist_ok=True)
         (output/f"perf-{args.label}.json").write_text(json.dumps(measurements, indent=2), encoding="utf-8")
         for name, ok in rows:

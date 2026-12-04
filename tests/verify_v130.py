@@ -6,6 +6,7 @@ import ctypes as c
 import ctypes.wintypes as w
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -29,7 +30,7 @@ def settings_paint_checks(check, spawned):
     from verify_multimonitor import enum_monitors
     from verify_visual import crop_virtual
 
-    out = h.ROOT / "build/v130-final-validation"
+    out = Path(os.environ.get("MAG_VALIDATION_DIR", h.ROOT / "build/v130-final-validation"))
     out.mkdir(parents=True, exist_ok=True)
     system_dark = False
     try:
@@ -154,7 +155,7 @@ def settings_checks(check, spawned):
     from _settings_ui import set_drawers, layout_issues, text_fit_issues, NativeTooltip
     from PIL import ImageGrab
     from verify_visual import crop_virtual
-    out = h.ROOT / "build" / "v130-final-validation"
+    out = Path(os.environ.get("MAG_VALIDATION_DIR", h.ROOT / "build/v130-final-validation"))
     out.mkdir(parents=True, exist_ok=True)
     h.CONFIG.parent.mkdir(parents=True, exist_ok=True)
     h.CONFIG.write_text('{"ui_theme":"swiss","language":"zh"}', encoding="utf-8")
@@ -597,7 +598,7 @@ def main():
             frozen_before = image()
             drag_pan()
             shifted = image()
-            out = h.ROOT / "build" / "v130-validation"
+            out = Path(os.environ.get("MAG_VALIDATION_DIR", h.ROOT / "build/v130-validation"))
             out.mkdir(parents=True, exist_ok=True)
             live_before.save(out / f"pan-{follow}-live.png")
             frozen_before.save(out / f"pan-{follow}-frozen.png")
