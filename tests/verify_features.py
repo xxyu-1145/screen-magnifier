@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "build" / "magnifier.exe"
 CONFIG = Path(os.environ.get("APPDATA", "")) / "Magnifier" / "config.json"
-OUT = ROOT / "build" / "features"
+OUT = Path(os.environ.get("MAG_VALIDATION_DIR", ROOT / "build" / "features"))
 TEST_PIDS: list[int] = []
 
 u = ctypes.WinDLL("user32", use_last_error=True)
@@ -56,6 +56,16 @@ _native_send = u.SendMessageW
 def settings_send(hwnd, message, wparam, lparam):
     if message in (0x00F5, 0x0201):  # BM_CLICK / WM_LBUTTONDOWN
         reveal_control(hwnd)
+    if message == 0x0201 and u.GetDlgCtrlID(hwnd) in (1010, 1035):
+        # SetCapture also delivers real WM_MOUSEMOVE. Align the live cursor
+        # with the synthetic slider press so a parked title-bar cursor cannot
+        # immediately drag the slider back to its minimum.
+        point = wt.POINT(ctypes.c_short(lparam & 0xFFFF).value,
+                         ctypes.c_short((lparam >> 16) & 0xFFFF).value)
+        u.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+        if not u.ClientToScreen(hwnd, ctypes.byref(point)) or not u.SetCursorPos(point.x, point.y):
+            raise RuntimeError('could not align the live cursor for slider input')
+        time.sleep(0.05)
     return _native_send(hwnd, message, wparam, lparam)
 
 
@@ -163,23 +173,10 @@ def find_child(pid, ctrl_id):
 
 
 def take_foreground(hwnd):
-    """Bring a window forward the way a user does: by clicking it.
-
-    SetForegroundWindow from a process that is not itself the foreground one is
-    refused, and the refusal is silent -- the keystrokes then go to whatever
-    window does hold the foreground, which reads as the program ignoring them.
-    That is why the older checks here SKIPped every so often, and why a real
-    click is worth the two extra lines: it is always granted.
-    """
-    r = wt.RECT()
-    u.GetWindowRect(hwnd, ctypes.byref(r))
-    u.SetCursorPos(r.left + 40, r.top + 8)
-    time.sleep(0.2)
-    u.mouse_event(0x0002, 0, 0, 0, 0)
-    time.sleep(0.05)
-    u.mouse_event(0x0004, 0, 0, 0, 0)
-    time.sleep(0.4)
-    return u.GetForegroundWindow() == hwnd
+    # Reuse the live-desktop helper which exposes only this test window above
+    # unrelated foreground apps; moving a covered title bar was insufficient.
+    from verify_v121 import activate_settings
+    return activate_settings(hwnd)
 
 
 def find_child_by_class(pid, cls):
@@ -350,6 +347,8 @@ def _run_feature_checks() -> int:
             print("    FAIL: the zoom slider was not found")
             failures += 1
         else:
+            if not take_foreground(win(p.pid)):
+                raise RuntimeError("settings activation failed before zoom-slider input")
             r = wt.RECT()
             u.GetClientRect(bar, ctypes.byref(r))
             thumb_r = r.bottom * 0.32
@@ -419,6 +418,7 @@ def _run_feature_checks() -> int:
                 import tkinter as tk
                 back = tk.Tk()
                 back.overrideredirect(True)
+                back.attributes("-topmost", True)
                 back.geometry(f"{wx1 - wx0}x{wy1 - wy0}+{wx0}+{wy0}")
                 tk.Canvas(back, width=wx1 - wx0, height=wy1 - wy0,
                           highlightthickness=0, bg="#ff00ff").pack()
@@ -511,7 +511,8 @@ def _run_feature_checks() -> int:
 
 
             if u.GetForegroundWindow() != settings:
-                print("    SKIP: the settings window would not come to the front")
+                print("    FAIL: the settings window would not come to the front")
+                failures += 1
             else:
                 base = output_size()
                 print(f"    starting from output {base}")
@@ -660,6 +661,11 @@ def _run_feature_checks() -> int:
         else:
             x0, y0, x1, y1 = ov[0][2]
             drag_x, drag_y = (x0 + x1) // 2, (y0 + y1) // 2
+            # The settings activation helper temporarily uses topmost z-order.
+            # Expose the overlay before this real mouse drag, so the press
+            # reaches the window whose geometry is being measured.
+            u.SetWindowPos(ov[0][0], wt.HWND(-1), 0, 0, 0, 0,
+                           0x0001 | 0x0002 | 0x0010)
             # A drag that does nothing is either the window refusing to move or
             # the input never reaching it, and the status line says which: it
             # reports the state machine's state, and a click-through window is
@@ -704,6 +710,8 @@ def _run_feature_checks() -> int:
             print("    FAIL: the size slider was not found")
             failures += 1
         else:
+            if not take_foreground(win(p.pid)):
+                raise RuntimeError("settings activation failed before size-slider input")
             def window_rect():
                 o = windows(p.pid, "MagOverlayWindow")
                 return o[0][2] if o and o[0][1] else None
@@ -1002,6 +1010,8 @@ def _run_feature_checks() -> int:
                 need not hand it the same width a fresh one does.
                 """
                 parent = windows(p.pid, "MagControlWindow")[0][0]
+                if not take_foreground(parent):
+                    raise RuntimeError("settings activation failed before language pixels")
                 set_drawers(parent, advanced=True)
                 settings_send(parent, 0x0115, 7, 0)  # SB_BOTTOM
                 # HWND geometry changes before deferred paint/composition.

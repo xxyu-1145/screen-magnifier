@@ -7,8 +7,13 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "core/config.h"
@@ -1405,11 +1410,11 @@ void test_v110_features() {
 }
 
 void test_v120_features() {
-    // --- Hotkey index compatibility (0..21 preserved, 22..23 appended & unbound) ---
+    // --- Hotkey index compatibility (0..23 preserved, 24 appended & unbound) ---
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFollowCursor) == 21u);
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::ToggleFreeze) == 22u);
     CHECK(static_cast<std::uint32_t>(mag::HotkeyAction::CopyMagnified) == 23u);
-    CHECK(mag::kHotkeyCount == 24u);
+    CHECK(mag::kHotkeyCount == 25u);
 
     const mag::AppConfig defaults = mag::AppConfig::defaults();
     CHECK(!mag::chord_is_bound(
@@ -1611,6 +1616,16 @@ void test_v120_features() {
 void test_floating_zoom() {
     using namespace mag;
     const SizePx work{2560, 1400};
+    // Fixed-window wheel zoom reuses the integer lens geometry at a 100%
+    // work-area cap. Saturation must not replace the original reference.
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 5*kQ16One, work, 100) == SizePx{500, 375}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 4*kQ16One, work, 100) == SizePx{400, 300}));
+    CHECK((scale_floating_lens_size({1000, 750}, 4*kQ16One, 10*kQ16One, work, 100) == SizePx{1867, 1400}));
+    CHECK((scale_floating_lens_size({1000, 750}, 4*kQ16One, 4*kQ16One, work, 100) == SizePx{1000, 750}));
+    CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, kQ16One, work, 100) == SizePx{160, 120}));
+    CHECK((scale_floating_lens_size({301, 401}, 4*kQ16One, kQ16One, work, 100) == SizePx{120, 160}));
+    CHECK((scale_floating_lens_size({401, 301}, 4*kQ16One, 5*kQ16One, work, 100) == SizePx{501, 376}));
+    CHECK((scale_floating_lens_size({401, 301}, 4*kQ16One, 4*kQ16One, work, 100) == SizePx{401, 301}));
     CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 5*kQ16One, work) == SizePx{500, 375}));
     CHECK((scale_floating_lens_size({400, 300}, 4*kQ16One, 4*kQ16One, work) == SizePx{400, 300}));
     CHECK((scale_floating_lens_size({1000, 750}, 4*kQ16One, 10*kQ16One, work) == SizePx{1307, 980}));
@@ -1699,8 +1714,368 @@ void test_ui_theme_config() {
     }
 }
 
+void test_v140_features() {
+    using namespace mag;
+    CHECK(static_cast<std::uint32_t>(HotkeyAction::CopyMagnified) == 23u);
+    CHECK(static_cast<std::uint32_t>(HotkeyAction::HoldToPeek) == 24u);
+    CHECK(kHotkeyCount == 25u);
+
+    auto defaults = AppConfig::defaults();
+    CHECK(to_json(defaults).find("\"close_to_tray\": true") != std::string::npos);
+    auto close_cfg = defaults;
+    CHECK(from_json(R"({"close_to_tray":false})", close_cfg));
+    CHECK(to_json(close_cfg).find("\"close_to_tray\": false") != std::string::npos);
+    auto close_round = AppConfig::defaults();
+    CHECK(from_json(to_json(close_cfg), close_round));
+    CHECK(to_json(close_round).find("\"close_to_tray\": false") != std::string::npos);
+    close_round = AppConfig::defaults();
+    CHECK(from_json(R"({"version":1})", close_round));
+    CHECK(to_json(close_round).find("\"close_to_tray\": true") != std::string::npos);
+    CHECK(!defaults.follow_focus);
+    CHECK(!defaults.wheel_zoom_keep_window_size);
+    CHECK(!chord_is_bound(defaults.hotkeys[static_cast<std::size_t>(HotkeyAction::HoldToPeek)]));
+    CHECK(should_poll_peek_release_async(true, true, 0x87u));
+    CHECK(!should_poll_peek_release_async(true, false, 0x05u));
+    CHECK(!should_poll_peek_release_async(false, true, 0x87u));
+    CHECK(!should_poll_peek_release_async(true, true, 0u));
+    CHECK(hotkey_needs_conflict_warning(HotkeyChord{0u, static_cast<std::uint32_t>('A')}));
+    CHECK(hotkey_needs_conflict_warning(HotkeyChord{0u, 0x70u}));
+    CHECK(!hotkey_needs_conflict_warning(HotkeyChord{0x0003u, static_cast<std::uint32_t>('A')}));
+    CHECK(!hotkey_needs_conflict_warning(HotkeyChord{0u, 0x05u}));
+    defaults.follow_focus = true;
+    defaults.wheel_zoom_keep_window_size = true;
+    auto round = AppConfig::defaults();
+    CHECK(from_json(to_json(defaults), round));
+    CHECK(round.follow_focus);
+    CHECK(round.wheel_zoom_keep_window_size);
+    CHECK(round.hotkeys.size() == 25u);
+    CHECK(to_json(defaults).find("hold_to_peek") != std::string::npos);
+    CHECK(to_json(defaults).find("follow_focus") != std::string::npos);
+    CHECK(to_json(defaults).find("wheel_zoom_keep_window_size") != std::string::npos);
+
+    // A v1.3.1 document with 24 actions and no focus flag upgrades without
+    // inventing a binding or changing the existing actions.
+    auto legacy = AppConfig::defaults();
+    CHECK(from_json(R"({"version":1,"hotkeys":{"CopyMagnified":[0,0]}})", legacy));
+    CHECK(!legacy.follow_focus);
+    CHECK(!chord_is_bound(legacy.hotkeys[static_cast<std::size_t>(HotkeyAction::HoldToPeek)]));
+
+    FocusArbiter arbiter;
+    CHECK(arbiter.source() == FocusSource::Fixed);
+    CHECK(arbiter.on_mouse(PointPx{100, 100}));
+    CHECK(arbiter.on_focus(FocusSampled{PointPx{100, 100}, true}, RectPx{0, 0, 1920, 1080}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(!arbiter.on_mouse(PointPx{106, 104}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(arbiter.on_mouse(PointPx{109, 110}));
+    CHECK(arbiter.source() == FocusSource::Mouse);
+    CHECK(arbiter.on_focus(FocusSampled{PointPx{400, 300}, false}, RectPx{0, 0, 1920, 1080}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(!arbiter.on_focus(FocusSampled{PointPx{-1, -1}, false}, RectPx{0, 0, 1920, 1080}));
+    CHECK(!focus_rect_is_valid(RectPx{0, 0, 1200, 500}, RectPx{0, 0, 1000, 800}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(focus_point_is_valid(PointPx{-5, 500}, RectPx{-1920, 0, 0, 1080}));
+    CHECK(!focus_point_is_valid(PointPx{0, 500}, RectPx{-1920, 0, 0, 1080}));
+    CHECK(!focus_point_is_valid(PointPx{-5, 500}, RectPx{0, 0, 0, 1080}));
+
+    const PointPx mouse_target{300, 200};
+    const PointPx focus_target{900, 700};
+    auto target = active_tracking_target(false, false, FocusSource::Focus,
+                                         mouse_target, focus_target);
+    CHECK(!target.has_value());
+    target = active_tracking_target(false, true, FocusSource::Fixed,
+                                    mouse_target, focus_target);
+    CHECK(!target.has_value());
+    target = active_tracking_target(false, true, FocusSource::Focus,
+                                    mouse_target, focus_target);
+    CHECK(target.has_value());
+    CHECK(target->x == focus_target.x && target->y == focus_target.y);
+    target = active_tracking_target(false, true, FocusSource::Mouse,
+                                    mouse_target, focus_target);
+    CHECK(!target.has_value());
+    target = active_tracking_target(true, false, FocusSource::Focus,
+                                    mouse_target, focus_target);
+    CHECK(target.has_value());
+    CHECK(target->x == mouse_target.x && target->y == mouse_target.y);
+    target = active_tracking_target(true, true, FocusSource::Focus,
+                                    mouse_target, focus_target);
+    CHECK(target.has_value());
+    CHECK(target->x == focus_target.x && target->y == focus_target.y);
+    target = active_tracking_target(true, true, FocusSource::Mouse,
+                                    mouse_target, focus_target);
+    CHECK(target.has_value());
+    CHECK(target->x == mouse_target.x && target->y == mouse_target.y);
+    target = active_tracking_target(true, true, FocusSource::Fixed,
+                                    mouse_target, focus_target);
+    CHECK(target.has_value());
+    CHECK(target->x == mouse_target.x && target->y == mouse_target.y);
+}
+
+void test_focus_arbiter_independent_anchors() {
+    using namespace mag;
+    const RectPx work{0, 0, 1920, 1080};
+    FocusArbiter arbiter;
+    CHECK(arbiter.on_mouse({100, 100}));
+    CHECK(arbiter.on_focus({{1200, 800}, true}, work));
+    CHECK(!arbiter.on_mouse({105, 103}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(!arbiter.on_mouse({108, 100}));  // exactly 8px stays with Focus
+    CHECK(arbiter.on_mouse({112, 100}));  // accumulates from (100,100)
+    CHECK(arbiter.source() == FocusSource::Mouse);
+    CHECK(!arbiter.on_focus({{1200, 800}, true}, work));
+    CHECK(!arbiter.on_focus({{1201, 800}, true}, work));
+    CHECK(arbiter.source() == FocusSource::Mouse);
+    CHECK(arbiter.on_focus({{1220, 800}, true}, work));
+    CHECK(arbiter.source() == FocusSource::Focus);
+
+    // Mouse ownership records each real resting point, even a 1px step.
+    CHECK(arbiter.on_mouse({200, 100}));
+    CHECK(arbiter.on_mouse({201, 100}));
+    CHECK(arbiter.on_focus({{1300, 800}, false}, work));
+    CHECK(!arbiter.on_mouse({209, 100}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(arbiter.on_mouse({210, 100}));
+
+    arbiter.reset();
+    CHECK(arbiter.source() == FocusSource::Fixed);
+    CHECK(arbiter.on_focus({{1300, 800}, false}, work));
+    // First mouse sample after a focus-only start anchors without stealing.
+    CHECK(!arbiter.on_mouse({100, 100}));
+    CHECK(arbiter.source() == FocusSource::Focus);
+    CHECK(!arbiter.on_mouse({105, 100}));
+    CHECK(arbiter.on_mouse({109, 100}));
+    CHECK(!arbiter.on_focus({{-1, 800}, true}, work));
+    CHECK(arbiter.source() == FocusSource::Mouse);
+}
+
+void test_hotkey_conflict_resolution() {
+    using namespace mag;
+    using Table = std::array<HotkeyChord, kHotkeyCount>;
+    const auto target = HotkeyAction::ToggleFreeze;
+    const auto invalid = static_cast<HotkeyAction>(999u);
+    for (const HotkeyChord chord : {HotkeyChord{3u, 'M'}, HotkeyChord{0u, 'J'},
+             HotkeyChord{0u, 0x05u}, HotkeyChord{0u, 0x06u},
+             HotkeyChord{0u, 0x04u}, HotkeyChord{0u, 0x02u}}) {
+        Table keys{};
+        keys[0] = chord;
+        CHECK(find_hotkey_conflict(keys, target, chord) == HotkeyAction::ToggleMagnifier);
+        CHECK(!find_hotkey_conflict(keys, HotkeyAction::ToggleMagnifier, chord));
+        CHECK(!find_hotkey_conflict(keys, target, HotkeyChord{}));
+        CHECK(!find_hotkey_conflict(keys, target, HotkeyChord{8u, 0u}));
+        keys[1] = keys[24] = chord;
+        const auto original = keys;
+        CHECK(!assign_hotkey_with_conflict_resolution(keys, target, chord, false));
+        CHECK(keys == original);
+        CHECK(!assign_hotkey_with_conflict_resolution(keys, invalid, chord, true));
+        CHECK(keys == original);
+        CHECK(assign_hotkey_with_conflict_resolution(keys, target, chord, true));
+        CHECK(keys[22] == chord);
+        CHECK(keys[0] == HotkeyChord{} && keys[1] == HotkeyChord{} && keys[24] == HotkeyChord{});
+        CHECK(!find_hotkey_conflict(keys, target, chord));
+        CHECK(assign_hotkey_with_conflict_resolution(keys, target, chord, false));
+        CHECK(assign_hotkey_with_conflict_resolution(keys, target, HotkeyChord{8u, 0u}, false));
+        CHECK(keys[22] == HotkeyChord{});
+        keys = original;
+        CHECK(deduplicate_hotkeys(keys) == 2u);
+        CHECK(keys[0] == chord);
+        CHECK(keys[1] == HotkeyChord{} && keys[24] == HotkeyChord{});
+        CHECK(deduplicate_hotkeys(keys) == 0u);
+    }
+    auto defaults = AppConfig::defaults();
+    const auto shipped = defaults.hotkeys;
+    CHECK(deduplicate_hotkeys(defaults.hotkeys) == 0u);
+    CHECK(defaults.hotkeys == shipped);
+    Table keys{};
+    keys[0] = {3u, 'M'};
+    keys[1] = {2u, 'M'}; // same main key, different modifiers is not a duplicate
+    keys[2] = {0u, 'M'};
+    CHECK(deduplicate_hotkeys(keys) == 0u);
+    CHECK(!find_hotkey_conflict(keys, HotkeyAction::HoldToPeek, HotkeyChord{1u, 'M'}));
+    CHECK(assign_hotkey_with_conflict_resolution(keys, HotkeyAction::HoldToPeek, HotkeyChord{1u, 'M'}, false));
+    CHECK((keys[24] == HotkeyChord{1u, 'M'}));
+    CHECK(!assign_hotkey_with_conflict_resolution(keys, HotkeyAction::Count, HotkeyChord{}, true));
+    // Legacy partial configs can collide with a newer default: older index wins.
+    auto legacy = AppConfig::defaults();
+    CHECK(from_json(R"({"hotkeys":{"ToggleMagnifier":[3,70],"hold_to_peek":[3,70]}})", legacy));
+    CHECK(validate(legacy, RectPx{0, 0, 2560, 1440}));
+    CHECK((legacy.hotkeys[0] == HotkeyChord{3u, 'F'}));
+    CHECK(legacy.hotkeys[21] == HotkeyChord{});
+    CHECK(legacy.hotkeys[24] == HotkeyChord{});
+    auto roundtrip = AppConfig::defaults();
+    CHECK(from_json(to_json(legacy), roundtrip));
+    CHECK(roundtrip.hotkeys == legacy.hotkeys);
+}
+
+void test_validate_duplicate_hotkeys() {
+    using namespace mag;
+    auto cfg = AppConfig::defaults();
+    cfg.hotkeys = {};
+    cfg.hotkeys[0] = {3u, 'M'};
+    cfg.hotkeys[1] = {0u, 'J'};
+    cfg.hotkeys[2] = {0u, 0x05u};
+    cfg.hotkeys[3] = {0u, 0x06u};
+    cfg.hotkeys[4] = {0u, 0x04u};
+    cfg.hotkeys[5] = {0u, 0x02u};
+    for (std::size_t i = 0; i < 6; ++i) cfg.hotkeys[16 + i] = cfg.hotkeys[i];
+    cfg.hotkeys[24] = {3u, 'M'};
+    CHECK(validate(cfg, RectPx{0, 0, 2560, 1440}));
+    CHECK((cfg.hotkeys[0] == HotkeyChord{3u, 'M'}));
+    CHECK((cfg.hotkeys[1] == HotkeyChord{0u, 'J'}));
+    for (std::size_t i = 16; i <= 21; ++i) CHECK(cfg.hotkeys[i] == HotkeyChord{});
+    CHECK(cfg.hotkeys[24] == HotkeyChord{});
+    CHECK(validate(cfg, RectPx{0, 0, 2560, 1440}));
+    CHECK(cfg.hotkeys[24] == HotkeyChord{});
+}
+
+void test_v140_small_bug_fixes() {
+    using namespace mag;
+
+    // 1. EdgeArmed pass-through toggle contract (audit #2)
+    CHECK(pass_through_toggle_target(InteractionState::Off));
+    CHECK(pass_through_toggle_target(InteractionState::Interactive));
+    CHECK(!pass_through_toggle_target(InteractionState::PassThrough));
+    CHECK(!pass_through_toggle_target(InteractionState::EdgeArmed));
+    CHECK(pass_through_toggle_target(InteractionState::Suspended));
+
+    CHECK(!is_pass_through_like(InteractionState::Off));
+    CHECK(!is_pass_through_like(InteractionState::Interactive));
+    CHECK(is_pass_through_like(InteractionState::PassThrough));
+    CHECK(is_pass_through_like(InteractionState::EdgeArmed));
+    CHECK(!is_pass_through_like(InteractionState::Suspended));
+
+    // 2. Zero-width / degenerate UIA caret rect handling (R-07)
+    const RectPx work{0, 0, 1920, 1080};
+    const RectPx neg_work{-1920, 0, 0, 1080};
+    PointPx center{};
+    // Standard non-zero caret rect
+    CHECK(focus_caret_rect_center(100.0, 200.0, 2.0, 20.0, work, center));
+    CHECK(center.x == 101 && center.y == 210);
+    // Zero-width caret with positive height (common in Chromium/Electron/RichEdit UIA)
+    CHECK(focus_caret_rect_center(400.0, 300.0, 0.0, 18.0, work, center));
+    CHECK(center.x == 400 && center.y == 309);
+    // Zero-height caret with positive width
+    CHECK(focus_caret_rect_center(400.0, 300.0, 16.0, 0.0, work, center));
+    CHECK(center.x == 408 && center.y == 300);
+    // Negative-coordinate secondary monitor zero-width caret
+    CHECK(focus_caret_rect_center(-500.0, 120.0, 0.0, 20.0, neg_work, center));
+    CHECK(center.x == -500 && center.y == 130);
+    // Reject both-zero, negative, NaN/Inf, out-of-bounds, and oversized container (>60%)
+    CHECK(!focus_caret_rect_center(400.0, 300.0, 0.0, 0.0, work, center));
+    CHECK(!focus_caret_rect_center(400.0, 300.0, -1.0, 18.0, work, center));
+    CHECK(!focus_caret_rect_center(400.0, 300.0, 2.0, -18.0, work, center));
+    CHECK(!focus_caret_rect_center(std::numeric_limits<double>::quiet_NaN(), 300.0, 0.0, 18.0, work, center));
+    CHECK(!focus_caret_rect_center(400.0, 300.0, std::numeric_limits<double>::infinity(), 18.0, work, center));
+    CHECK(!focus_caret_rect_center(2000.0, 300.0, 0.0, 18.0, work, center));
+    CHECK(!focus_caret_rect_center(10.0, 10.0, 1500.0, 20.0, work, center));
+
+    // 3. Focus debounce max-wait ceiling prevents starvation under 30Hz key repeat (R-03)
+    std::uint64_t first_pending = 0;
+    CHECK(focus_debounce_delay_ms(1000, first_pending, 35, 90) == 35u);
+    CHECK(first_pending == 1000u);
+    CHECK(focus_debounce_delay_ms(1033, first_pending, 35, 90) == 35u);
+    CHECK(first_pending == 1000u);
+    CHECK(focus_debounce_delay_ms(1066, first_pending, 35, 90) == 24u);  // capped by remaining 90-66
+    CHECK(focus_debounce_delay_ms(1090, first_pending, 35, 90) == 0u);   // force immediate sample
+    first_pending = 0;
+    CHECK(focus_debounce_delay_ms(2000, first_pending, 35, 90) == 35u);
+    CHECK(first_pending == 2000u);
+
+    // 4. Low-level keyboard fallback no-repeat tracking (R-04)
+    std::array<std::uint32_t, kHotkeyCount> held{};
+    std::size_t held_count = 0;
+    CHECK(fallback_key_should_fire(held, held_count, 'M'));
+    CHECK(!fallback_key_should_fire(held, held_count, 'M'));  // auto-repeat suppressed
+    CHECK(fallback_key_should_fire(held, held_count, 'P'));   // distinct key still fires
+    CHECK(!fallback_key_should_fire(held, held_count, 'P'));
+    fallback_key_released(held, held_count, 'M');
+    CHECK(fallback_key_should_fire(held, held_count, 'M'));   // re-press after release fires
+    CHECK(!fallback_key_should_fire(held, held_count, 'P'));  // P still held
+    fallback_key_released(held, held_count, 'P');
+    fallback_key_released(held, held_count, 'M');
+    CHECK(held_count == 0u);
+
+    // 5. Swallowed normal mouse-button UP pairing (R-05)
+    std::uint8_t mask = 0;
+    CHECK(!consume_swallowed_mouse_up(mask, 0x02u));  // unswallowed RBUTTON UP passes through
+    mask |= mouse_button_mask_bit(0x02u);             // RBUTTON DOWN swallowed
+    mask |= mouse_button_mask_bit(0x05u);             // XBUTTON1 DOWN swallowed
+    CHECK(!consume_swallowed_mouse_up(mask, 0x04u));  // MBUTTON UP untouched
+    CHECK(consume_swallowed_mouse_up(mask, 0x02u));   // paired RBUTTON UP swallowed once
+    CHECK(!consume_swallowed_mouse_up(mask, 0x02u));  // subsequent RBUTTON UP passes through
+    CHECK(consume_swallowed_mouse_up(mask, 0x05u));   // paired XBUTTON1 UP swallowed once
+    CHECK(mask == 0u);
+    CHECK(mouse_button_mask_bit(0x41u) == 0u);        // non-mouse VK yields 0
+}
+
+// Catch background failures before flush(), preserve an existing file, and
+// clear the error only after a later write really succeeds. A directory at
+// config.json.tmp is a deterministic open failure without touching APPDATA.
+void test_config_store_runtime_failure() {
+    using namespace mag;
+    namespace fs = std::filesystem;
+    const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path dir = fs::path("build") / ("config-store-test-" + std::to_string(suffix));
+    fs::create_directories(dir);
+    const fs::path target = dir / "config.json", tmp = dir / "config.json.tmp";
+    const std::string original = "{\"factor_q16\":131072}\n";
+    { std::ofstream out(target, std::ios::binary); out << original; }
+    auto read_target = [&] {
+        std::ifstream in(target, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    {
+        static std::atomic<bool> reject_replace{true};
+        ConfigStore store(+[](const std::string& from, const std::string& to, std::string& error) {
+            if (reject_replace.load()) {
+                error = "injected replacement failure (error 13): " + to;
+                return false;
+            }
+            std::error_code ec;
+            fs::rename(from, to, ec);
+            error = ec ? ec.message() : "";
+            return !ec;
+        });
+        AppConfig loaded;
+        CHECK(store.load_now(target.string(), loaded, AppConfig::defaults()));
+        CHECK(store.last_write_error().empty());
+        CHECK(fs::create_directory(tmp));
+        loaded.factor_q16 = kQ16One * 3;
+        store.save_async(loaded);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (store.last_write_error().empty() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto error = store.last_write_error();
+        CHECK(!error.empty());
+        CHECK(error.find("config.json.tmp") != std::string::npos);
+        CHECK(read_target() == original);
+        CHECK(fs::remove(tmp));
+        // A failure at the final replacement boundary must not erase the old
+        // target even though serialization and the temporary write succeeded.
+        store.save_async(loaded);
+        const auto rejected = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (store.last_write_error().find("injected") == std::string::npos &&
+               std::chrono::steady_clock::now() < rejected)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(store.last_write_error().find("injected replacement failure") != std::string::npos);
+        CHECK(read_target() == original);
+        CHECK(fs::is_regular_file(tmp));
+        reject_replace.store(false);
+        store.save_async(loaded);
+        const auto recovered = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((read_target() != to_json(loaded) || !store.last_write_error().empty()) &&
+               std::chrono::steady_clock::now() < recovered)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(read_target() == to_json(loaded));
+        CHECK(store.last_write_error().empty());
+        store.flush();
+    }
+    fs::remove(target);
+    fs::remove(dir);
+}
+
 int main() {
     std::printf("=== magnifier core tests ===\n");
+    test_focus_arbiter_independent_anchors();
     test_shapes();
     test_handles();
     test_corner_radius_and_conform();
@@ -1721,7 +2096,12 @@ int main() {
     test_floating_zoom();
     test_overlay_interactions();
     test_ui_theme_config();
+    test_v140_features();
     test_hotkey_text();
+    test_validate_duplicate_hotkeys();
+    test_hotkey_conflict_resolution();
+    test_v140_small_bug_fixes();
+    test_config_store_runtime_failure();
     test_selection_slots();
     test_interaction_state_machine();
 

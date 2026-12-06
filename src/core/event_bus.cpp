@@ -40,6 +40,7 @@ constexpr HotkeyName kHotkeyNames[] = {
     {HotkeyAction::ToggleFollowCursor, "ToggleFollowCursor"},
     {HotkeyAction::ToggleFreeze, "ToggleFreeze"},
     {HotkeyAction::CopyMagnified, "CopyMagnified"},
+    {HotkeyAction::HoldToPeek, "hold_to_peek"},
 };
 
 }  // namespace
@@ -57,6 +58,10 @@ const char* hotkey_action_name(HotkeyAction a) noexcept {
 
 bool hotkey_action_from_name(const char* name, HotkeyAction& out) noexcept {
     if (name == nullptr) return false;
+    if (std::strcmp(name, "HoldToPeek") == 0 || std::strcmp(name, "hold_to_peek") == 0) {
+        out = HotkeyAction::HoldToPeek;
+        return true;
+    }
     for (const HotkeyName& entry : kHotkeyNames) {
         if (std::strcmp(entry.name, name) == 0) {
             out = entry.action;

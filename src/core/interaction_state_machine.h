@@ -79,4 +79,15 @@ private:
     InteractionState state_before_suspend_{InteractionState::Interactive};
 };
 
+// True when the magnifier is click-through or waiting for an edge-dwell click.
+constexpr bool is_pass_through_like(InteractionState state) noexcept {
+    return state == InteractionState::PassThrough || state == InteractionState::EdgeArmed;
+}
+
+// Toggle target matching §3.3: toggling while PassThrough or EdgeArmed leaves
+// click-through back to Interactive rather than re-entering PassThrough.
+constexpr bool pass_through_toggle_target(InteractionState state) noexcept {
+    return !is_pass_through_like(state);
+}
+
 }  // namespace mag

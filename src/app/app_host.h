@@ -29,6 +29,7 @@
 #include "core/magnification_controller.h"
 #include "core/selection_controller.h"
 #include "platform/input.h"
+#include "platform/focus_tracker.h"
 #include "platform/topology.h"
 #include "platform/tray.h"
 #include "render/render_service.h"
@@ -120,9 +121,13 @@ private:
 
     // --- operations ---
     void toggle_magnifier();
+    void begin_peek();
+    void end_peek();
     void set_pass_through(bool enable);
     void set_follow_cursor(bool enable, bool persist = true);
+    bool follow_cursor_runtime_enabled() const noexcept { return config_.follow_cursor || peek_active_; }
     void set_follow_cursor_floating(bool enable);
+    void set_follow_focus(bool enable);
     void set_launch_at_startup_pref(bool enable);
     void set_start_minimized_pref(bool enable);
     void set_start_in_pass_through_pref(bool enable);
@@ -137,16 +142,19 @@ private:
     int effective_target_fps() const noexcept;
     void sync_target_fps();
     bool floating_lens_active() const noexcept;
+    bool follow_target_runtime_enabled() const noexcept;
+    std::optional<PointPx> current_tracking_target() const noexcept;
     RectPx floating_rect_for_cursor(PointPx cursor, bool attach_to_cursor) const;
     void sync_cursor_tracking();
+    void sync_focus_tracker();
     void sync_edge_zone();
     SelectionConfig active_selection_for_render() const;
     void set_shape(SelectionShape shape);
     void cycle_shape();
     void set_factor(Q16 factor);
-    void step_factor(int steps);
+    void step_factor(int steps, bool keep_output_window_size = false, bool from_wheel = false);
     void refresh_floating_reference();
-    void resize_for_factor();
+    void resize_for_factor(bool from_wheel = false);
     void set_output_size(SizePx size);
     void commit_selection(const SelectionConfig& sel);
     void open_picker();
@@ -223,6 +231,7 @@ private:
     TrayIcon tray_;
 
     std::unique_ptr<InputThread> input_;
+    std::unique_ptr<FocusTracker> focus_tracker_;
     std::unique_ptr<RenderService> render_;
     std::jthread render_thread_;
     // When the last automatic restarts happened, so a device-removed storm
@@ -235,6 +244,8 @@ private:
     HWND pump_hwnd_{nullptr};
     PointPx follow_cursor_px_{};
     bool have_follow_cursor_{false};
+    PointPx follow_focus_px_{};
+    bool have_follow_focus_{false};
     // Current docked rect while Floating Lens is temporarily paused (EdgeArmed
     // or Freeze), so it does not jump back to the fixed output position.
     // Cleared when Floating Lens / Follow Cursor / Magnifier is turned off.
@@ -246,6 +257,10 @@ private:
     bool last_edge_enabled_{false};
     bool have_edge_zone_synced_{false};
     bool frozen_{false};
+    bool peek_active_{false};
+    bool tray_minimized_notice_shown_{false};
+    bool peek_saved_follow_cursor_{false};
+    FocusArbiter focus_arbiter_{};
     std::optional<SelectionConfig> frozen_selection_;
     PointPx frozen_pan_offset_px_{};
     struct PendingCopyResult {
@@ -284,6 +299,8 @@ private:
     // raises later would otherwise bury it, and the user would watch every
     // setting revert with no explanation at all.
     std::string config_load_error_;
+    // Separate from transient registration notices so startup cannot erase it.
+    bool duplicate_hotkeys_cleared_{false};
     bool suspended_{false};
     // True when there was no configuration file, so the shipped defaults are in
     // force and the first-run placement rules apply.

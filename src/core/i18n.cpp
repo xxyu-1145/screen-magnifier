@@ -148,6 +148,7 @@ Str hotkey_label(HotkeyAction action) noexcept {
         case HotkeyAction::ToggleFollowCursor: return Str::HkToggleFollowCursor;
         case HotkeyAction::ToggleFreeze: return Str::HkToggleFreeze;
         case HotkeyAction::CopyMagnified: return Str::HkCopyMagnified;
+        case HotkeyAction::HoldToPeek: return Str::HkHoldToPeek;
         case HotkeyAction::Count: break;
     }
     return Str::HkQuit;

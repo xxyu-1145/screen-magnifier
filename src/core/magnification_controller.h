@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 
 #include "core/config.h"
 #include "core/event_bus.h"
@@ -120,5 +121,53 @@ private:
 // The zoom ladder used by the keyboard +/- path: 1,1.25,1.5,2,2.5,3,4,5,6,8,
 // 10,12,16,20. Returns the next value in the requested direction.
 Q16 ladder_step(Q16 current, int direction) noexcept;
+
+enum class FocusSource { Fixed, Mouse, Focus };
+
+// Filters a focus bounding rectangle before it can move the lens. The owning
+// tracker supplies the foreground monitor work area, so this remains Win32-free.
+bool focus_rect_is_valid(RectPx focus_rect, RectPx work_area) noexcept;
+bool focus_point_is_valid(PointPx focus_point, RectPx work_area) noexcept;
+// Validates a UIA caret/text-range bounding box (allowing a degenerate 0-width
+// or 0-height caret as long as the other extent is positive) and outputs its centre.
+bool focus_caret_rect_center(double x, double y, double w, double h,
+                             RectPx work_area, PointPx& out_center) noexcept;
+// Computes the next debounce delay with a max-wait ceiling so sustained focus
+// events (e.g. 30Hz key repeat) cannot starve sampling. Returns 0 when an
+// immediate sample is due.
+std::uint32_t focus_debounce_delay_ms(std::uint64_t now_ms, std::uint64_t& first_pending_ms,
+                                      std::uint32_t debounce_ms,
+                                      std::uint32_t max_wait_ms) noexcept;
+
+class FocusArbiter {
+public:
+    explicit FocusArbiter(Px dead_zone_px = 8) noexcept : dead_zone_px_(dead_zone_px) {}
+
+    FocusSource source() const noexcept { return source_; }
+    bool on_mouse(PointPx target) noexcept;
+    bool on_focus(const FocusSampled& sample, RectPx work_area) noexcept;
+    void reset() noexcept {
+        source_ = FocusSource::Fixed;
+        last_mouse_ = {};
+        last_focus_ = {};
+        have_mouse_ = have_focus_ = false;
+    }
+
+private:
+    static bool moved_beyond(PointPx a, PointPx b, Px dead_zone) noexcept;
+    FocusSource source_{FocusSource::Fixed};
+    PointPx last_mouse_{};
+    PointPx last_focus_{};
+    bool have_mouse_{false};
+    bool have_focus_{false};
+    Px dead_zone_px_{8};
+};
+
+// Resolve the dynamic source without mutating the saved fixed selection.
+// Mouse-only mode intentionally ignores the focus arbitration state so its
+// existing follow-cursor behavior remains unchanged.
+std::optional<PointPx> active_tracking_target(bool follow_cursor, bool follow_focus,
+                                              FocusSource source, PointPx mouse_target,
+                                              PointPx focus_target) noexcept;
 
 }  // namespace mag

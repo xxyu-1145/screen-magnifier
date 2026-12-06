@@ -1,8 +1,9 @@
 # 屏幕放大镜改进计划（v1.2.0 之后）
 
+
 > **文档性质**：本文件是随修复与迭代持续更新的**活文档（Living Plan）**，供方案确认及后续在 Codex 中逐项推进使用。  
-> **当前状态**：`v1.3.1（P0-6 设置窗滚动花屏热修）已通过同一最终 EXE 14/14 门禁并正式提交、打 tag v1.3.1、推送远程及发布至 GitHub Releases；下一阶段待推进 v1.4.0（P2-1 按住临时放大 + P2-2 跟随键盘焦点/文本插入点）`
-> **最后更新**：2026-12-04
+> **当前状态**：`v1.4.0` 已完成全套本地与交互桌面收口验收（最终二进制 `236d048b...`，核心 6483 + 输入线程 50 + Python 10 + Round 6 UI 2202/2202，19 项桌面门禁同产物 1–15 + 补跑 16–19 全通过），正式提交、打 tag `v1.4.0` 并发布至 GitHub Releases；未实施 B-3～B-6，验证记录与边界见第九节。
+> **最后更新**：2026-12-06
 
 ---
 
@@ -42,8 +43,8 @@
 | `P1-1` | **v1.3.0 (2B)** | 设置窗信息架构与四主题重构（落实 `D-2`/`D-4`，含三项审图回修） | `[x]` | `src/core/config.*`, `src/app/ui_draw.*`, `src/app/control_window.*`, `src/app/app_host.cpp`, `src/core/i18n.h` |
 | `P1-2` | **v1.3.0 (2B)** | 行为说明与非侵入式提示（原生 Tooltip + 槽位预览 + 状态栏场景短提示） | `[x]` | `src/app/control_window.*`, `src/core/i18n.h` |
 | `P0-6` | **v1.3.1** | 修复设置窗滚动时子控件 `BitBlt` 脏搬移与未重绘导致的花屏残影 | `[x]` | `src/app/control_window.cpp`, `tests/verify_v131.py`, 两个版本脚本 |
-| `P2-1` | **v1.4.0 (A)** | 按住临时放大（Hold-to-Peek，落实 `B-2` / `D-5`，追加热键索引 `24`） | `[ ]` | `src/core/events.*`, `src/core/config.*`, `src/core/i18n.h`, `src/platform/input.*`, `src/app/app_host.*`, `src/app/control_window.cpp` |
-| `P2-2` | **v1.4.0 (B)** | 跟随键盘焦点 / 文本插入点（落实 `B-1` / `D-6`，独立线程三层探测） | `[ ]` | `src/platform/focus_tracker.*`, `src/core/events.h`, `src/core/config.*`, `src/core/i18n.h`, `src/app/app_host.*`, `src/app/control_window.cpp`, `build.sh` |
+| `P2-1` | **v1.4.0 (A)** | 按住临时放大（Hold-to-Peek，落实 `B-2` / `D-5`，追加热键索引 `24`） （物理侧键待人工硬件签收；隐藏空闲静置复测 0.00%，历史 0.16%/0.31%；边界见第九节）| `[x]` | `src/core/events.*`, `src/core/config.*`, `src/core/i18n.h`, `src/core/magnification_controller.*`, `src/platform/input.*`, `src/app/app_host.*`, `src/app/control_window.*`, `src/render/render_service.*`, `tests/test_core.cpp`, `tests/verify_v140.py` |
+| `P2-2` | **v1.4.0 (B)** | 跟随键盘焦点 / 文本插入点（落实 `B-1` / `D-6`，独立线程三层探测） （隐藏空闲静置复测 0.00%，严格零目标按第九节样本实测；UIA/提权覆盖有限）| `[x]` | `src/platform/focus_tracker.*`, `src/core/events.h`, `src/core/config.*`, `src/core/i18n.h`, `src/core/magnification_controller.*`, `src/app/app_host.*`, `src/app/control_window.*`, `src/render/render_service.*`, `build.sh`, `tests/test_core.cpp`, `tests/verify_v140.py` |
 | `B-3` | 归档/不做 | 中心像素坐标与取色（HEX/RGB 一键复制） | `[-]` | — |
 | `B-4` | 归档/不做 | 放大画面直接保存为 PNG（基于系统内置 WIC） | `[-]` | — |
 | `B-5` | 归档/不做 | HDR 显示器色彩适配（`DuplicateOutput1` + 色调映射） | `[-]` | — |
@@ -61,7 +62,7 @@
   2. 进入浮窗随动或用户主动改窗口大小（拖边 / 大小滑块 / 宽高输入框 / `Ctrl+Alt+方向键` / 「适配选区」）时，刷新该基准；
   3. 浮窗随动下改变倍率到 `new_factor` 时，用 `int64` 计算目标尺寸 `round(ref_size * new_factor / ref_factor)`；
   4. 按光标所在显示器（回退主屏）`work_rect_px` 的 **`70%`** 作为单屏上限（下限不低于 `kMinOutputEdgePx = 120`）；若任一轴超限，按同一缩小系数**等比夹紧**，保持长宽比并留出光标避让空间；
-  5. 固定选区模式继续按 `fit_output_to_selection()`，固定窗跟随鼠标继续保持输出尺寸不变。
+  5. 固定选区模式继续按适配选区处理。v1.4.0 真机反馈增量更新：固定窗跟随的快捷键/预设/滑块保持尺寸，滚轮在未勾选保尺寸时复用整数逻辑基准等比缩放，以单屏工作区 100% 封顶、120px 下限；勾选保尺寸后所有模式仅改倍率。浮窗随动默认 70% 工作区上限不变。
 
 ### `[x]` D-2：v1.3.0 设置窗减负的界面形态
 - **最终决定**：**可折叠分区（常用主区默认展开 + 高级区与快捷键区默认折叠）**（归入 `P1-1` 实施）。
@@ -84,7 +85,7 @@
   1. `src/core/config.h` 新增枚举 `enum class WheelZoomMode { Direct = 0, CtrlOnly = 1, Disabled = 2 };`；
   2. `AppConfig` 新增 `WheelZoomMode overlay_wheel_zoom{WheelZoomMode::Direct};`（默认 `Direct`：仅可操作态生效，穿透态直接透传底层应用不干扰滚动；JSON 键名 `"overlay_wheel_zoom"`，值 `"direct" | "ctrl" | "off"`，旧配置缺省平滑回退默认值）；
   3. 设置窗「交互」卡片新增紧凑 3 段切换按钮：`滚轮缩放：[直接] [Ctrl+滚轮] [关闭]`（EN：`Wheel: [Direct] [Ctrl] [Off]`）；
-  4. `OverlayWindow` 处理 `WM_MOUSEWHEEL` 时维护高精度滚轮累加器（满 `WHEEL_DELTA = 120` 触发一步），按当前模式过滤修饰键并回调 `AppHost::step_factor(±1)`，自动遵循固定选区 / 固定窗跟随 / 浮窗随动 `D-1` 契约。
+  4. `OverlayWindow` 处理 `WM_MOUSEWHEEL` 时维护高精度滚轮累加器（满 `WHEEL_DELTA = 120` 触发一步），按当前模式过滤修饰键并回调 AppHost 的滚轮专用分支，按“滚轮缩放保持窗口大小”选择保尺寸或模式对应缩放策略；固定窗跟随的滚轮例外见 D-1，不改变快捷键/预设/滑块的旧契约。
 
 ### `[x]` D-4：路线 A 视觉重构主题风格
 - **最终决定**：**采用路线 A（Win32 + GDI+），以「风格 3：极简暖白 / 瑞士精密风」为默认主题与统一控件骨架，同时保留「风格 1：Fluent 浅色」「风格 2：Fluent 深色」与「跟随系统深浅」4 档主题实时切换**（归入 `P1-1` 实施）。
@@ -110,10 +111,10 @@
 ### `[x]` D-5：`B-2` 按住临时放大（Hold-to-Peek）行为契约
 - **最终决定**：**仅在关闭态（`Off`）按住时临时开启并默认跟随鼠标，松开自动关闭复原；若原本已开启放大镜则不误关**（归入 `v1.4.0` `P2-1` 实施）。
 - **落地细则**：
-  1. 在 `HotkeyAction` 末尾追加 `HoldToPeek = 24`（严禁改动 `0..23` 索引），默认 `Unbound`（未设置），可在「快捷键设置」绑定键盘组合键、独立功能键（`F1–F12`）或鼠标按键；
+  1. 在 `HotkeyAction` 末尾追加 `HoldToPeek = 24`（严禁改动 `0..23` 索引），默认 `Unbound`（未设置），可在「快捷键设置」绑定组合键、单键（绑定前弹窗提示冲突风险）或鼠标按键；
   2. 仅当触发按下时 `InteractionState == Off` 才进入临时放大态（`peek_active_ = true`）：临时开启放大镜并启用实时光标跟随（若用户已开启浮窗随动则同步沿用），**不覆盖用户已保存的 `config_.follow_cursor`、固定选区或选区槽位**；
   3. 触发按键松开时立即退出临时放大态、关闭放大镜回到 `Off`，无损恢复原固定选区与 `follow_cursor` 配置；若按下前放大镜原本已开启（`Interactive / PassThrough / EdgeArmed`），本次按住/松开不执行关闭以免误关常驻放大镜；
-  4. **双路径松开检测与防卡死**：普通模式下由 `InputThread` 低级钩子监听按下/松开；开启「严格兼容模式」时按下走 `RegisterHotKey`、松开走 16ms `GetAsyncKeyState` 轮询；两种路径均配兜底轮询防卡死（防止焦点切到 UAC/管理员窗口丢失 `KEYUP`）。
+  4. **双路径松开检测与防卡死**：普通模式由 InputThread 低级钩子监听按下/松开；严格兼容模式按下走 RegisterHotKey、松开走 16ms 轮询。键盘与严格兼容模式配 GetAsyncKeyState 兜底轮询防卡死；吞键鼠标路径禁用异步轮询兜底，由配对 UP 及重绑/注销/停止清理（UAC/提权切窗丢 UP 为已知边界）。
 
 ### `[x]` D-6：`B-1` 跟随键盘焦点 / 文本插入点与「跟随鼠标」的协同关系
 - **最终决定**：**独立可勾选开关，可与「跟随鼠标」共存，采用“最近活跃者胜出”仲裁策略**（归入 `v1.4.0` `P2-2` 实施）。
@@ -123,7 +124,7 @@
      - 仅开启「跟随鼠标」：保持既有 100% 行为；
      - 仅开启「跟随键盘焦点 / 插入点」：采样中心跟随焦点/文本插入点，退出后无损恢复原固定选区；
      - 两者同时开启：鼠标移动超过死区（如 `8px` 物理像素）时活跃源切回鼠标；收到新的键盘焦点或文本插入点位置变化事件时活跃源切至插入点/焦点，两者自然接力不争抢；
-  3. 仅在 `follow_focus` 开启且放大镜处于非 `Off` 态时启动独立低优先级 COM 工作线程（`FocusTracker`），关闭即彻底停止线程并 `CoUninitialize`，守住 `0%` 空闲 CPU 与零阻塞 UI/渲染线程红线；
+  3. 仅在 follow_focus 开启且放大镜非 Off、非临时 peek 态时启动独立低优先级 COM 工作线程（FocusTracker），关闭即停止并 CoUninitialize；严格 0% 是目标，实际隐藏空闲样本与未达边界见第九节，不得以线程已退出推定 CPU 必为零。
   4. 忽略放大镜自身进程窗口（调整设置时不自激跳回设置窗），过滤超大整窗容器（如宽/高超过当前显示器 `60%` 的容器），遇提权（Admin/UAC）窗口静默跳过。
 
 ---
@@ -405,11 +406,12 @@
 
 ---
 
-## 六、阶段四：v1.4.0（`B-2` 按住临时放大 + `B-1` 跟随键盘焦点/文本插入点）— 已定稿待执行
+## 六、阶段四：v1.4.0（`B-2` 按住临时放大 + `B-1` 跟随键盘焦点/文本插入点）— 已发布
 
-> **推荐执行顺序**：先在 `v1.3.1` 收口滚动花屏后，再按 **阶段 4A（`P2-1` Hold-to-Peek）→ 阶段 4B（`P2-2` 跟随键盘焦点/文本插入点）** 推进 `v1.4.0`。
+> **实际执行顺序**：在 `v1.3.1` 基线收口后，先完成 **阶段 4A（`P2-1` Hold-to-Peek）→ 阶段 4B（`P2-2` 跟随键盘焦点/文本插入点）**，再统一完成 UI、打包和全套门禁。
 
-### `[ ]` P2-1：按住临时放大（Hold-to-Peek，落实 `B-2` / `D-5`）
+### `[x]` P2-1：按住临时放大（Hold-to-Peek，落实 `B-2` / `D-5`）
+- **2026-12-06 回修复验**：临时 peek 不启动焦点线程；侧键四路径与单键 No 恢复通过，核心 6269/6269、v140 35/35、全量 16/16。10 秒隐藏空闲样本为 0.16%，严格 0.00% 目标仍未达；物理侧键待人工签收，证据见第九节。
 - **实现要点**：
   1. **事件与配置模型（`src/core/events.*`、`src/core/config.*`、`src/core/i18n.h`）**：
      - `HotkeyAction` 严格在 `CopyMagnified = 23` 后追加 `HoldToPeek = 24`（`0..23` 枚举值与既有 JSON 键名零变动），默认 `Unbound`；
@@ -418,15 +420,18 @@
   2. **输入线程按住/松开检测（`src/platform/input.*`）**：
      - 当 `HoldToPeek` 已绑定且未开「严格兼容模式」时，在 `InputThread` 启用对应键盘/鼠标低级钩子，按下发 `HotkeyPressed(HoldToPeek)`（屏蔽连发 repeat，避免按住不动反复触发），松开发 `HotkeyReleased(HoldToPeek)`；
      - 开启「严格兼容模式」时，按下由 `RegisterHotKey` 触发，松开由 `InputThread` 16ms 定时轮询 `GetAsyncKeyState(vk)` 检测并发布 `HotkeyReleased`；
-     - 两种模式在 `peek_held_` 期间均挂兜底 150ms `GetAsyncKeyState` 检查，防止焦点切至 UAC/管理员窗口丢失 `KEYUP` 导致放大镜卡死开启。
+     - 仅未吞键键盘 / WM_HOTKEY 路径在 peek_held_ && peek_poll_release_ 期间异步检测释放；吞 DOWN 的鼠标路径禁止此检查，依赖匹配 UP 及取消注册/重绑/停止清理。
   3. **应用层状态机协同（`src/app/app_host.*`）**：
      - 仅在按下时状态为 `Off` 才进入 `peek_active_`：记录进入前的 `follow_cursor` 状态，临时开启放大镜并按当前光标实时跟随（沿用浮窗随动设置与否），**绝不写入 `config_.follow_cursor` 或修改固定选区/槽位**；
      - 松开时若 `peek_active_` 为真，立即退出临时态关闭放大镜回到 `Off` 并恢复原 `follow_cursor` 与固定选区；若按下前放大镜原本已开启，忽略本次按住/松开，不误关常驻放大镜。
 - **验收标准**：
   - 核心单测覆盖 `HoldToPeek = 24` JSON 往返、旧 24 项配置无缝兼容、`HotkeyReleased` 与按住/松开状态恢复逻辑；
   - 真机测试覆盖关闭态按住开启（默认跟随鼠标）→ 移动光标实时跟随 → 松开自动关闭并复原固定选区/配置、开启态按住不误关、严格兼容模式轮询松开、鼠标侧键绑定按住松开，以及设置窗双语排版与滚动可达。
+- **完成记录（2026-12-05）**：按键动作追加为索引 24，默认未绑定；普通模式复用低级键盘/鼠标钩子并区分首次按下与松开，严格兼容模式通过 RegisterHotKey 按下及 InputThread 轮询释放；补修后异步释放兜底仅限未吞键路径，鼠标通过配对 UP 结束。应用只在 Off 态进入 peek 临时态，松开关闭并恢复固定选区与 follow_cursor 运行态；原放大镜开启时按住/松开不改变常驻状态。
+- **TDD / 回归证据**：初轮基线红灯为缺少新增 API 的编译失败；本轮核心 6242/6242、最终 v140 24/24，包含 Mouse4/Mouse5 录键保存/冷启动四路径、单键告警及两档滚轮尺寸策略。完整日志、最终哈希和物理输入验证边界见第九节。
 
-### `[ ]` P2-2：跟随键盘焦点 / 文本插入点（落实 `B-1` / `D-6`）
+### `[x]` P2-2：跟随键盘焦点 / 文本插入点（落实 `B-1` / `D-6`）
+- **2026-12-06 回修复验**：独立鼠标/焦点锚点、旧焦点过滤、无关位置事件过滤、线程内 UIA 复用/超时与消息队列就绪顺序、默认恢复/固定选区清理已通过回归。10 秒隐藏空闲样本为 0.16%，严格 0.00% 目标仍未达；覆盖限当前独立测试控件，详情见第九节。
 - **工具链实测前提**：已确认本机 `ziglang` MinGW-w64 原生完整提供 `uiautomation.h`、`oleacc.h`、`uiautomationcore.def`、`oleacc.def`，全部为 Windows 10/11 系统自带 DLL，零第三方依赖。
 - **实现要点**：
   1. **配置与事件（`src/core/config.*`、`src/core/events.h`、`src/core/i18n.h`）**：
@@ -434,7 +439,7 @@
      - `events.h` 新增 `FocusSampled { PointPx target_px; bool is_caret; };`；
      - 设置窗「交互」卡片（及托盘/右键菜单按需）新增开关「跟随键盘焦点 / 光标」（EN：`Follow keyboard focus`），补齐原生悬停 Tooltip 说明与双语词表。
   2. **独立后台焦点追踪线程（新增 `src/platform/focus_tracker.h/.cpp`，加入 `build.sh`）**：
-     - **生命周期**：仅当 `follow_focus` 开启且放大镜处于非 `Off` 态时启动工作线程（`CoInitializeEx(COINIT_MULTITHREADED)` 或独立 STA 线程 + `SetWinEventHook` 消息泵）；关闭放大镜或取消勾选时立即停止并 `join()` 线程、`CoUninitialize()`，确保空闲 0% CPU；
+     - **生命周期**：仅当 `follow_focus` 开启且放大镜处于非 `Off`、非临时 peek 态时启动工作线程（`CoInitializeEx(COINIT_MULTITHREADED)` 或独立 STA 线程 + `SetWinEventHook` 消息泵）；关闭放大镜或取消勾选时立即停止并 `join()` 线程、`CoUninitialize()`，0% 为设计目标，当前隐藏空闲实测及未达边界见第九节；
      - **三层递进探测（先快后全，全部在后台线程完成，永不阻塞 UI/渲染线程）**：
        - L1（Win32 原生微秒级）：`GetGUIThreadInfo(foreground_tid)` 读取 `hwndCaret` + `rcCaret` 转屏幕物理坐标（覆盖记事本/经典 Win32 编辑框/控制台等）；
        - L2（UIA 文本插入点）：由 `EVENT_OBJECT_FOCUS` / `EVENT_OBJECT_LOCATIONCHANGE` / `EVENT_OBJECT_TEXTSELECTIONCHANGED` 及节流防抖（~35ms）驱动，`IUIAutomation::GetFocusedElement()` → `TextPattern2::GetCaretRange` / `TextPattern::GetSelection` 读取精确插入点屏幕坐标（覆盖 Chrome/Edge/VS Code/Electron/WinUI/Word）；
@@ -446,6 +451,8 @@
 - **验收标准**：
   - 核心单测覆盖 `follow_focus` 持久化往返、最近活跃者仲裁（死区防抖、鼠标/焦点交替接力、超大容器过滤、退出无损恢复固定选区）；
   - 真机活动桌面回归（隔离 `APPDATA`）：在独立测试编辑框/多控件窗口中打字与 `Tab` 切换焦点，验证采样中心准确跟踪插入点与焦点按钮，且移动鼠标超过死区后平滑切回跟随鼠标、放大自身设置窗时不自激、关闭后线程彻底退出且空闲 CPU 回到 0%。
+- **完成记录（2026-12-05）**：新增 `FocusTracker` 独立 COM/WinEvent 消息线程与三层采样（Win32 caret → UIA 文本插入点/选择 → 焦点控件边界中心）；无效/超大矩形过滤及最近活跃者仲裁留在无 Windows 头的 core 纯逻辑。仅 follow_focus 开启且放大镜非 Off 时工作，关闭开关/放大镜即 join 并释放 hook/COM。设置窗增加 ID 1209 与原生 Tooltip，快捷键录键框扩到 ID 1124，并保留现有 ID 与滚动布局路径。
+- **活动桌面结果与边界**：独立测试进程内多行编辑框的 caret、UIA 回退按钮、双跟随接力、设置窗不自激、关闭/取消开关后的线程退出均通过；证据在 `build/v140-validation/rerun-20261205T222219+0800/v140-final/verify_v140.json` 与门禁日志。此结果覆盖本机测试控件和当前桌面，不外推为所有 UIA 提供方或提权/UAC 窗口均兼容。
 
 ---
 
@@ -465,7 +472,7 @@
 后续在 Codex 中推进任何改动时，必须遵守以下约束（与 `CLAUDE.md`、`docs/ROADMAP.md` 一致）：
 
 1. **轻量与零依赖红线**：保持 ~1.4–1.6 MB 单文件便携、仅依赖 Windows 10/11 系统 DLL、不引入第三方 GUI/图像库、空闲工作集与 CPU 维持低预算。
-2. **快捷键索引兼容**：既有 `HotkeyAction` `0..23` 枚举值不可重排；任何新增动作只能追加在 `CopyMagnified = 23` 之后。
+2. **快捷键索引兼容**：既有 HotkeyAction 0..24 枚举值不可重排；HoldToPeek = 24 已占用，未来动作只能继续末尾追加。
 3. **生命周期与线程安全**：拓扑变更重建必须先 `render_->request_stop()` + `join()` 再 `captures_->rebuild()`；`~RenderService()` 严禁回调 `cfg.captures`。
 4. **渲染与 UI 红线**：设置窗严禁加回 `WS_EX_COMPOSITED`；隐藏设置窗时不触发高频 UI 刷新；所有新渲染逻辑必须兼容非对称多屏负坐标与 `GpuFrame::rotation`（`0° / 90° / 270°`）。
 5. **隔离配置测试红线**：所有端到端 Python 验收脚本须以隔离 `APPDATA` 运行，严禁破坏用户真实配置。
@@ -484,6 +491,7 @@
    python tests/verify_v121.py --require-live-desktop
    python tests/verify_v130.py --require-live-desktop   # v1.3.0 新增专项回归
    python tests/verify_v131.py --require-live-desktop   # P0-6 连续滚动真实像素回归
+   python tests/verify_v140.py --require-live-desktop   # Hold-to-Peek 与焦点/插入点跟随
    python tests/measure_perf.py
    ```
    *(若某轮改动涉及分辨率/旋转路径，按需补跑 `verify_resolutions.py`、`verify_rotation.py`、`verify_stress.py`。)*
@@ -492,6 +500,92 @@
 
 ## 九、验证记录与已知边界
 
+<!-- v140-final-closeout:start -->
+### v1.4.0 正式发布收口（2026-12-06，Round 6 UI 优化后）
+
+在上一轮 `607c8935...` 收口（R-01 平台原生单次原子替换、`CmdReloadConfig` 全子系统同步及审查方 8 组增量修复）基础上，本轮完成设置窗缩放/抽屉展开防花屏与性能优化、高 DPI 布局修正及按钮/卡片分布优化：
+
+- **UI 重绘与布局修复（`src/app/control_window.h/.cpp`）**：移除 `toggle_drawer()` 中 `WM_SETREDRAW(FALSE/TRUE)` 改用单次 `DeferWindowPos` + 一次性同步重绘；`WM_SIZE` 不再强刷 `RDW_UPDATENOW` 以合并拖拽帧；新增复用 32bpp DIB `PaintSurface`（`g.Clear` 清除复用表面防止抗锯齿边缘残留）与 DPI 缓存 `GdipFontCache`；纯色主题改 `SolidBrush`、视口外卡片裁剪、布局前收敛滚动条临界高度、改用 `AdjustWindowRectExForDpi` 并计入滚动条耦合高度；`Impl::set_status_text()` 跳过未变化文本的 `SetWindowTextW` 防止无意义擦除闪动。顶部左右卡片及高级设置左右卡片等高对齐，底部操作区左 4（主动作）+ 右 2（保存设置、退出）分组，行内状态/毫秒列右对齐。
+- **验收（同一未改二进制 `236d048b...`）**：核心 6483/6483 + InputThread 50/50 + Python 单测 10/10 + `check_resources` 通过；新增 Round 6 UI 实机专项 `verify_round6_ui` **2202/2202（312 精确像素 0 失败；抽屉切换均值 37.984ms/最大 67.145ms，resize 均值 23.231ms/最大 52.530ms）**、`verify_status_updates` 3/3 通过。19 项交互桌面门禁分两段全部退出 0：首轮 `gates-20261206T211838+0800` 第 1–15 项（含 v130 320/320、v131 151/151、v140 全通过）通过，第 16 项 `verify_hotkey_conflicts` 1/30 失败（中文 Mouse5 取消场景弹窗正文未采到，根因未证实、原失败完整保留）；随后同一未改产物独立补跑第 16–19 项（`rerun16-19-20261206T223205+0800`）4/4 通过（冲突 UI 30/30、性能 7/7、收口 60/60、隐藏空闲完成）。注意：19 项为同产物 1–15 + 独立补跑 16–19，不冒充单次连续 1→19。
+- **产物与截图**：EXE `1,572,352` 字节，SHA-256 `236d048b1e82a7f289b89eb86e9bec317b554fc3f65b9ce0a06391119ed4ed1e`；ZIP `662,391` 字节，SHA-256 `8720e3d08a180f1f2ef817641cf06236da42d49d9bf0fa12992726e3779db8dd`；build/dist/ZIP 内 EXE 逐字节一致，manifest 1.4.0.0，87 个构建/测试输入冻结。真实配置 SHA-256 `3ab9738eff9f23e905a7a4fabd07e7ebe4ed747db57258a7df52ba18a254fbfe` 前后不变。`docs/settings.png`、`docs/settings-dark.png`、`docs/settings-expanded.png` 已更新为 `236d048b...` 实机无遮挡截图。
+- **性能**：`measure_perf` 动态 7.81% 单核 CPU / 69.62MB / 55.87fps（idle 0.39%、static 3.47%、frozen 1.55%、off 1.94%），7 项既有预算通过；10s 隐藏空闲 CPU 为 0.31%（未达到严格 0.00% 目标），焦点线程=0、焦点钩子=0。
+- **既有边界与历史记录保留**：R-06 同步 join 最坏等待、OBS-01 历史 CPU 超预算、OBS-02 物理侧键人工签收与 UAC 丢 UP、OBS-03 历史状态栏第二行单次像素差异，以及上一轮 `607c8935...` 的性能/剪贴板夹具/截图补正记录均保留在对应验证目录，不将最终通过外推为普遍零 CPU/零内存增长。
+- **证据**：`build/v140-validation/ui-closeout-20261206T202200+0800/`（含 `final-green-ui.log`、`green-status.log`、`serial-gates-after-dpi-fix.log`、`rerun16-19-20261206T223205+0800/report.md`）及上一轮 `build/v140-validation/final-closeout-20261206T173335+0800/report.md`。未实施 B-3～B-6；本次提交并发布 `v1.4.0` tag 与 GitHub Release。
+<!-- v140-final-closeout:end -->
+
+### v1.4.0 程序内快捷键重复冲突回修（2026-12-06，未发布）
+
+本轮继续当前 main 未提交工作区，HEAD 保持 1fb53a3c652dcef86c5681ebf761182832106ef0；保留 P2-1/P2-2 与此前回修，未实施 B-3～B-6，未 commit/push/tag/线上发布。
+
+- **纯逻辑与加载修复**：新增 find_hotkey_conflict、assign_hotkey_with_conflict_resolution、deduplicate_hotkeys；同动作不冲突，未绑定忽略，拒绝替换不改数组，确认后清空所有旧冲突。validate() 按索引保留首次绑定；磁盘配置清理提示独立于瞬时注册 notice，启动重注册不会覆盖，仍支持语言切换。
+- **录键交互**：先检查程序内重复，原生 Yes/No 弹窗显示按键和原功能、默认“否”；拒绝时结束录键并恢复全局热键。单键重复按“重复确认→单键风险”顺序处理，两次均确认才保存；同功能同键直接结束且刷新原标签。两种模态返回后都检查捕获状态，设置窗关闭不会继续写入失效槽位。原生 MB_YESNO 没有 Cancel，Esc 不关闭该弹窗；按“否”可拒绝，不能把它写成 Esc 可取消。
+- **注册防御**：InputThread 跳过后续相同 chord，仅写内部重复诊断，不调用 RegisterHotKey、不加入 out_conflicts 或低级钩子表；键盘/右键/中键/Mouse4/Mouse5/HoldToPeek 均覆盖，真实外部占用仍正常报告。
+- **TDD 与验收**：原 validate 行为红灯 8/6296 → 核心 6424/6424；真实输入线程红灯 24/37 → 37/37；中英 UI 红灯 30/30 失败 → 30/30 通过。缺失 API 的编译红灯另行保留，不冒充运行期断言。正式 test→release→package→resources 均退出 0；原 16 门禁加新增冲突专项，共 17/17 从头串行同哈希门禁退出 0，无接续前缀。v130 320/320、v131 151/151、v140 57/57；32 布局场景与 56 滚动像素场景通过，mean/max/changed=0、无跳过。
+- **产物与配置**：EXE 1,558,528 字节，SHA-256 b7d5c4d6ca3042802f48409a9db83c42d2ca77aa19cb6513d9ba6b4ea3823887；ZIP 654,295 字节，SHA-256 a39a414504ddaf2e61364ff0cd2a6718ad9e76ac6380971f728c4323449bdc9b。build/dist/ZIP 内 EXE 逐字节一致，manifest 1.4.0.0。直接导入 27 项、本轮新增 0，无新第三方产品依赖。真实配置本轮前后 SHA-256 均为 b2e75d656468d5ed5767effbe169f56ba8f6b7f75e61f92e21d5096ce475f562（本轮开始前已有用户修改，以本轮实际基线为准）。
+- **性能与边界**：动态 7.03% 单核 CPU / 67.06MB / 55.84fps，冻结重复呈现 0，原七项预算通过。独立隐藏空闲 10.000398 秒：0.16%，本次未达到严格 0.00%；FocusTracker 1→0、hooks→0。Windows 注入/原生消息测试不替代物理侧键人工签收，未解决吞 DOWN 后 UAC 丢 UP 风险，未扩展所有 UIA 提供方/90°/180°/物理多 GPU 覆盖，不声称内存零增长或所有 GPU 帧 <8ms。保留所有历史与失败样本。
+- **证据**：build/v140-validation/hotkey-conflicts-20261206T142241+0800/report.md、final-acceptance.json、artifact-integrity.json；附红绿日志、最终中英弹窗截图、夹具修正和本轮增量补丁。设置窗永久布局未变，原三张正常模式产品图保留。
+- **失败与验证边界**：首轮 runtime 因旧脚本未处理新增重复确认，19/22，更新为显式确认并增加原功能解绑断言后 22/22；次轮末动态 CPU 11.33% 超过原 <10% 预算。其后交错对照：旧版动态 CPU 7.03/7.42/9.37%，新版 7.03/7.03/10.16%；新版另有一次冻结 CPU 4.29% 超过原 <3% 预算。第三轮在冲突专项 19/30：11 项因保存完成后立即读取原生 EDIT，早于下一次事件泵刷新；同一未改动 EXE 的定点探针确认标签在 92.676/98.484/117.495ms 刷新。测试改为在原有 3s 提交预算内同时等待配置与两个正确标签，定点 30/30；未改产品代码或放宽预算。所有样本和非零退出码保留，未用中位数替代正式门禁；未证明性能始终达标，也未对孤立超预算样本做因果归因。最终清单为另一次从第 1 项开始的完整门禁，不拼接前缀。中英模态/提示补测 6/6：启动提示热切换、重复框原生 Esc 行为、在第二个风险框中关闭设置窗后无失效提交且全局热键恢复。
+
+### v1.4.0 真机体验反馈回修与交互增强（2026-12-06，未发布）
+
+本轮在 `1fb53a3` 之上的未提交 v1.4.0 工作区增量完成；保留 P2-1/P2-2 和上一轮五项回修，不实施 B-3～B-6，未 commit/push/tag/线上发布。
+
+- **侧键录制**：复用设置窗消息循环，在 TranslateMessage/DispatchMessage 前捕获整个 HWND 子树的右键/中键/侧键 DOWN 与 DBLCLK；保留 EDIT 的 SendMessage 路径。视觉圆角框内边距可左键激活录键，空白左键取消；XBUTTON 严格区分 1/2，并返回 TRUE。Mouse4/Mouse5 的父窗、相邻 STATIC、EDIT DOWN/DBLCLK、父窗 DBLCLK 和内边距共 12 项通过。
+- **滚轮尺寸策略**：保尺寸开关在全部模式生效；关闭时固定选区仍适配选区，浮窗仍以 70% 工作区封顶，固定窗跟随复用整数基准比例算法、以当前单屏工作区 100% 封顶并保护 120px 下限。鼠标单开、焦点单开、双跟随均实测 400×300@4× → 500×375@5× → 400×300@4×；保尺寸时宽高不变。进入跟随、手动改尺寸/拖边/适配、保尺寸滚轮后刷新基准；快捷键/预设/滑块仍沿用原固定窗契约，v110/v120 全过。
+- **穿透反馈**：原 ID 1200 改为「切换鼠标穿透 / Toggle pass-through」，同一行新增 ID 1235；PassThrough 与 EdgeArmed 按钮高亮，分别显示「已穿透 / Active」「已穿透 · 待唤回 / Edge armed」，其它状态显示「未穿透 / Off」。中英热切换与真实边缘停靠状态通过。
+- **尺寸与消息边界补测 11/11**：三种固定窗跟随组合在 2560×1380 工作区均实测 1000×750@4× → 1840×1380@10×（等比封顶）→ 1000×750@4×。手动尺寸、保尺寸滚轮后刷新基准，以及鼠标跟随/双跟随下键盘缩放后接续滚轮通过；未知 XBUTTON 不误记 Mouse5，右键/中键双击录入正确。见 supplemental.json。
+- **关闭行为**：新增 `close_to_tray=true` 及 ID 1234「关闭窗口时最小化到托盘」，旧配置缺省保持默认。WM_CLOSE 先取消录键；开启则隐藏且每进程首次请求原生托盘气泡，关闭则正常退出 0。录键中关闭后全局 Peek 热键仍可用。恢复默认沿用 AppConfig 默认 true。
+- **TDD 与异常留档**：核心旧实现 4/6284 失败 → 6284/6284；桌面旧 EXE 专项 19/23 失败 → 23/23，全量 v140 最终 57/57。所有红灯、夹具修正和首轮 Peek 跟随断言单次失败保留；定点探针旧/新版都跟随，套件现固定独立鼠标起点并记录目标/实际/状态，未改原 2 秒/2px 阈值，不归因于用户操作。见 `build/v140-validation/experience-20261206T114204+0800/fixture-corrections.md`。
+- **同哈希验收**：test → release → package → resources 全部退出 0；16/16 门禁从头串行退出 0，无接续前缀。核心 6284/6284，v130 320/320，v131 151/151，v140 57/57；56 个滚动像素场景 mean=0.00 / max=0 / changed=0，无跳过。
+- **正常模式 UI**：MAG_DIAG 未设置、APPDATA 隔离，刷新 26 张正常图与三张 docs/settings*.png。四主题×中英×125%/150% DPI×折叠/展开的 32 场景检查全控件可达、无重叠、文本完整，包含穿透状态最长中英文文案；原主按钮/底线/副屏 1:1 绘制门禁通过。14 个正常状态栏场景均在 75px 内（最长实测 60px）。
+- **产物**：EXE 1,556,480 字节，SHA-256 `bf817d24755fd26d9609e87ade914668bbfebceda39355c608aacc3527751649`；ZIP 652,806 字节，SHA-256 `652fcd263f3a6071c5581da967c5a95e100aa5d54edbfb42be25635eec884a31`。build/dist/ZIP 内 EXE 逐字节一致。直接导入仍为 27 项（16 Windows DLL + 11 API-set），本轮新增 0；相对 v1.3.1 的 ole32.dll/OLEAUT32.dll 保留。
+- **配置与性能**：真实配置前后 SHA-256 `d6f6bbe6a142f435b03c00d0680e25f6ee3a9dcee056ba40f28cdfb7505c1a8c`，本轮开始前已由用户改过，以本轮基线核验，未覆盖旧配置。动态 6.25% 单核 CPU / 79.29MB / 55.87fps，冻结重复呈现 0，原七项预算通过。独立隐藏空闲为 2 秒稳定 + 10 秒测量，CPU 0.16%；FocusTracker 1→0、hooks→0；本次未达到严格 0.00%，不以常规性能预算通过替代该目标。此前 0.00%/0.16%/0.31% 和所有慢样本仍保留。
+- **验证边界**：自动化为 Windows 注入/原生消息，未代替物理 Mouse4/Mouse5 人工签收；吞 DOWN 后 UAC/提权桌面丢 UP 风险未消除，未证明所有 UIA 提供方兼容；未新增 90°/180° 或物理多 GPU 覆盖，不声称内存零增长或每帧 GPU <8ms。Windows 通知策略可能抑制托盘气泡的实际展示。
+- **证据**：`build/v140-validation/experience-20261206T114204+0800/report.md`、`final-acceptance.json`、`artifact-integrity.json`；根目录验证清单指向本轮，原清单和旧产物已保存在 before-artifacts/。
+
+
+### v1.4.0 静置桌面独立全量复测（2026-12-06）
+
+- 用户表示本轮不操作鼠标或桌面；脚本按原流程自行注入输入/切换窗口。未独立认证不存在任何物理输入；不将单次对照等同于因果归因。
+- 未改产品源码、测试阈值或重新打包，EXE/ZIP 与前轮冻结哈希一致；核心 6269/6269、独立资源检查通过。全部 16 项门禁从头串行执行并退出 0，无接续旧通过项；v130 288/288、v131 151/151、v140 35/35，56 个滚动像素场景 mean/max/changed 全为 0。
+- 隐藏空闲沿用相同 2 秒稳定 + 10 秒测量流程：前轮 0.16%，本次 0.00%；本次样本达到 0.00%，不代表所有运行均为零，也不能单次对照断言前轮开销由用户操作造成。FocusTracker 线程 1→0、hooks→0，设置窗与放大窗均隐藏。
+- 动态 6.64% 单核 CPU / 78.83MB / 55.90fps，冻结重复呈现 0，原七项预算通过。所有样本完整保留，未择优丢弃本轮结果。
+- Mouse4/Mouse5 设置录键保存与冷启动四路径通过，每次可见 ≥0.40s，held=True/presses=1/poll_releases=0；释放后 input_releases=1/poll_releases=0 并关闭，固定选区/配置无污染。仍是注入测试，物理侧键人工签收和 UAC 丢 UP 风险未消除；UIA/旋转/物理多 GPU/内存零增长/GPU 所有帧低于 8ms 的覆盖边界不变。
+- EXE 1,550,848 字节，SHA-256 `908cbfccd0f7570f5af80bc0c2fde2e9eaac7ea5519d29bc784bfa54326195b7`；ZIP 650,173 字节，SHA-256 `477465bc7a150296b9befd096f6f833c19e61f5f4e9817354a3a0835d3df06ae`。build/dist/ZIP 内 EXE 逐字节一致；真实配置前后 SHA-256 `bfe09d47c5182048549742c4136d23d3fbd38b162f62dad1604b4d545c948c13`，HEAD 保持 1fb53a3，无测试放大镜进程残留。未 commit/push/tag/发布。
+- 证据：`build/v140-validation/quiet-retest-20261206T105123+0800/final-acceptance.json`、`build/v140-validation/quiet-retest-20261206T105123+0800/artifact-integrity.json`、`build/v140-validation/quiet-retest-20261206T105123+0800/hidden-idle/measurement.json`；原审查清单已保存在本轮 before/，原红灯、失败和历史 CPU 样本继续保留。
+
+
+### v1.4.0 五项代码审查回修：同哈希全量复验（2026-12-06，未发布）
+
+- **范围与五项修复**：保留当前 main/HEAD `1fb53a3` 上全部已有功能与未提交改动；未实施 B-3～B-6；本次提交并发布 `v1.4.0` tag 与 GitHub Release。
+  1. **高-1**（src/core/magnification_controller.h/.cpp、src/platform/focus_tracker.h/.cpp、src/app/app_host.cpp）：FocusArbiter 分离鼠标与焦点锚点，8px 死区累计位移、首次显式锚定、旧焦点或 1px 微抖不抢回；开启双跟随先读取真实鼠标位置。FocusTracker 过滤 OBJID_CURSOR 与非前台子树的位置事件，消息队列建立后才发布 thread_id；每线程复用一个系统 CUIAutomation8/IUIAutomation2，Connection/TransactionTimeout 均设置为 200ms，退出统一 Release/Unhook/CoUninitialize；UIA 元素 PID 再过滤自身进程。本机旧 CUIAutomation 查询 IUIAutomation2 返回 E_NOINTERFACE，因此使用 Windows 10/11 内置 CUIAutomation8，未增加依赖。
+  2. **高-2**（src/app/app_host.cpp）：恢复默认清理临时 peek 并同步停止焦点线程；显式框选/召回/重置固定选区关闭 follow_focus；停止后仲裁与当前焦点样本复位，focus_thread/focus_hooks 归零，累计采样计数保留。
+  3. **中-3**（src/app/control_window.cpp）：单键风险告警回答非 Yes 时调用 cancel_chord_capture，恢复原绑定展示与全局注册。原生 MB_YESNO 的 Esc 保持弹窗打开，并不会关闭；回归验证 Esc 后再点 No 能正常取消。
+  4. **中-4**（src/app/app_host.cpp）：保尺寸滚轮缩放更新浮窗逻辑基准，接续键盘缩放实测 `400×300 @4× → 400×300 @8× → 500×375 @10×`，不再跳到 1000×750。
+  5. **低-5**（src/app/app_host.cpp）：sync_focus_tracker 排除 peek_active，临时 peek 不启动多余焦点线程或钩子，配置 follow_focus 原值保留。
+- **红灯 → 绿灯**：`build/v140-validation/review-20261206T091531+0800/red-core.log` 为 6269 项中 11 项失败；`build/v140-validation/review-20261206T091531+0800/red-v140-final.log` 对保存的旧 EXE 为 35 项中 11 项失败。修复后 `./build.sh test` **6269/6269**，最终 v140 **35/35**，v130 **288/288**，v131 **151/151**；v131 全部 56 个滚动像素场景 mean=0.00/max=0/changed=0，0 跳过。旧 EXE/源文件、初稿与校正后的红灯均保留在 `build/v140-validation/review-20261206T091531+0800`。
+- **门禁与失败留档**：test → release → package → 独立资源检查全部退出 0；最终 **16/16** 门禁以同一冻结 EXE/ZIP 串行执行并退出 0，清单 `build/v140-validation/review-20261206T091531+0800/gates-20261206T101345+0800`。首次 features 滑块失败留档：真实光标留在标题栏时，合成按下触发捕获后的 WM_MOUSEMOVE 将倍率拉到 1×；两组对照均复现。仅夹具对齐光标后实测 7.98×，原容差不变。其后前 7 项通过，v121 因前台/混合修饰键注入路径失败停滞；激活仍失败的原窗口/焦点/弹窗快照保留。夹具把 Ctrl 与主键统一按原生队列注入并提供扫描码，7 个标点断言转绿；异常告警会记录失败后清理。下一次 v130 的 4× 像素失败截图实际为 1280×960，并非所需 400×320；待预设变化同步到尺寸 EDIT 后再写入新值，新增两项 aperture 实测断言，不改变原像素阈值。最终保留同哈希且日志哈希未变的前 8 项，并从失败门禁向后重跑；resumed_from/resume_note 与各次失败清单记录接续过程，**不是未中断的首次全绿**。
+- **Mouse4/Mouse5**：两种侧键各自的 1124 录键保存与冷启动四路径均持续显示 ≥0.40s；每次按住 `peek_held=True / presses=1 / poll_releases=0`，松开 `input_releases=1 / poll_releases=0` 并关闭，固定选区、槽位、follow_cursor、窗口位置无污染。它们是 Windows 注入输入/原生消息，不是物理侧键人工硬件签收。
+- **最终产物**：EXE **1,550,848 字节**，SHA-256 `908cbfccd0f7570f5af80bc0c2fde2e9eaac7ea5519d29bc784bfa54326195b7`；ZIP **650,173 字节**，SHA-256 `477465bc7a150296b9befd096f6f833c19e61f5f4e9817354a3a0835d3df06ae`。build/dist/ZIP 内 EXE 逐字节一致，manifest 1.4.0.0 与 7 组图标通过。导入总数 27；本轮新增 DLL 导入 **0**，相对 v1.3.1 仍仅新增 `OLEAUT32.dll`, `ole32.dll`，全部为 Windows 系统组件。门禁清单与审计为 `build/v140-validation/final-acceptance.json` / `build/v140-validation/artifact-integrity.json`，本轮也有独立副本。
+- **多屏像素实测**：Point 副屏与接缝左/右/全幅均为 0.00；Bicubic 用例副屏实际 Bicubic，误差 0.46，接缝实际走既有 Bilinear 安全降级，左/右/全幅误差 0.87/0.78/1.34，均小于原阈值 2；不宣称接缝仍是 Bicubic。
+- **性能与保护**：idle: 0.00% CPU / 45.10MB；static: 1.93% CPU / 77.88MB；frozen: 1.16% CPU / 77.86MB；dynamic: 7.81% CPU / 78.21MB；off: 1.55% CPU / 3.19MB；动态 **55.80fps**，冻结 0 重复帧，原七项预算通过。10 秒隐藏空闲样本为 0.16%，严格 0.00% 目标仍未达，FocusTracker 线程 1→0、hooks→0，设置窗/放大窗均隐藏；原始样本 `build/v140-validation/review-20261206T091531+0800/hidden-idle/measurement.json`。真实配置 SHA-256 本轮前后均为 `bfe09d47c5182048549742c4136d23d3fbd38b162f62dad1604b4d545c948c13`（与前轮历史配置不同，以本轮开始值为准）。
+- **文档同步与未覆盖边界**：D-5 的单键和鼠标异步轮询描述、P2-1/P2-2 总表文件与未达边界、连续更新日志表格已修正；README 与包内统一「滚轮缩放保持窗口大小」；CLAUDE 明确本地 1.4.0/线上正式 1.3.1。设置窗布局未改，沿用前轮三张正常产品图；本轮 v130/v131 重跑实际布局/绘制/滚动。仍不宣称物理侧键人工签收、所有 UIA 提供方或 Admin/UAC 均兼容、内存零增长、每帧 GPU <8ms；旧失败、历史 CPU/GPU 波动与前轮 0.31% 样本保留。吞鼠标 DOWN 后 UAC/提权切窗丢 UP 的边界未消除；没有新增 90°/180° 全方向或物理多 GPU 测试。
+
+
+### v1.4.0 侧键与交互补修：本地包已刷新，严格零 CPU 目标未达（2026-12-05，未发布）
+
+- **范围与复用五问**：保留 `1fb53a3` 上的 P2-1/P2-2，补修侧键、单键录入与滚轮尺寸策略。①复用平台 Win32 低级钩子/RegisterHotKey/MessageBox/原生 EDIT 与 Tooltip/COM 与 WinEvent；②复用本地 InputThread、录键/配置/i18n、step_factor、跟随定位与测试窗口激活辅助函数；③现有依赖已足够；④原生及本地两层命中，不引入第三方 GUI/UIA 包；⑤不另建组件库或服务，FocusTracker 只封装系统 COM/WinEvent 与值事件总线。B-3～B-6 未实施；未 commit/push/tag/线上发布。
+- **侧键根因与修复**：WH_MOUSE_LL 吞 DOWN → GetAsyncKeyState 无法可靠观察按住 → 16ms 误发 Released → 与 UI 30ms 批处理的 Pressed 抵消 → 侧键看似无法开启。`peek_poll_release_` 只对未吞键键盘/WM_HOTKEY 置真；吞键鼠标路径禁用异步释放轮询，清理同步复位。严格解析 XBUTTON1/2，匹配 UP 释放并吞掉，避免底层后退/前进或右键副作用。鼠标路径不再声称具有基于 GetAsyncKeyState 的丢失 KEYUP 兜底；重绑、取消注册及停止仍清理临时态。
+- **单键与滚轮选项**：普通字母、数字、功能键可不带 Ctrl/Alt，录键后原生双语 Yes/No 风险框确认才保存（默认否）；Esc 取消，裸 Backspace/Delete 解绑，单独修饰键不完成录入。交互卡 ID 1233「滚轮缩放保持窗口大小 / Keep window size on wheel zoom」及 Tooltip 已接入，`wheel_zoom_keep_window_size=false` 保留原默认；开启只影响滚轮入口，预设/快捷键仍用原尺寸策略。实测 `640×480@4× → 5×`：开启后仍 `640×480`，关闭为 `800×600`。仓库 README 和包内 UTF-8 README.txt 已同步。
+- **核心与红绿证据**：`./build.sh test` **6242/6242**；release/package/独立资源检查均退出 0，日志 `build/v140-validation/final-build-docsync-20261205/`。初轮 `tdd-red-baseline.log` 是基线缺少新增 API 的编译红灯；扩展旧二进制回归失败保存在 `mouse-red-before-fix/`，其中缺少新诊断的断言不能冒充物理鼠标故障复现。原始失败均保留，不计为通过。
+- **Mouse4/Mouse5 四路径**：最终 v140 **24/24**，覆盖设置录键框 1124 录入/保存与冷启动配置。四场景均可见持续 **≥0.40s**；按住时 `peek_held=true / peek_presses=1 / peek_poll_releases=0`，松开后 `peek_input_releases=1 / peek_poll_releases=0` 并关闭，固定选区、槽位、follow_cursor 与窗口位置未污染。证据 `build/v140-validation/rerun-20261205T222219+0800/v140-final/verify_v140.json`。这些是 Windows 注入 XBUTTON 输入经低级钩子的自动回归，以及录键框的 WM_XBUTTONDOWN 消息路径，**不是人工物理鼠标硬件签收**。
+- **同一最终产物门禁**：2026-12-05T22:22:19.492+08:00 至 2026-12-05T22:54:45.226+08:00 串行 **16/16** 退出 0；`build/v140-validation/review-20261206T091531+0800/before/build/v140-validation/final-acceptance.json` 每项记录相同最终 EXE/ZIP 哈希；各项均实际执行，中断后续跑仍校验同一冻结哈希，失败记录保留。涵盖 package/features/visual、Point/Bicubic 多屏、v110/v120/v121/v130/v131/v140、picker/runtime/stress/rotation/measure_perf。v130 **286/286**、v131 **151/151**、v140 **24/24**；上述版本专项 0 跳过。v131 **56/56** 滚动像素场景严格 `mean=0.00 / max=0 / changed=0`。
+- **产物与导入**：EXE **1,550,848 字节**，SHA-256 `f76c9422fb3f313b827d3d90684f6573e968fbb9618f17c82da6066c988dc421`；ZIP **649,920 字节**，SHA-256 `950aa5007db0349254734bb724c3d0ab74590462e2d0ea7a8cf5f59145faff68`。build/dist/ZIP 内 EXE 逐字节一致，manifest `1.4.0.0`、7 组图标通过。直接导入 **27 项：16 个 Windows DLL + 11 个 API-set**；相对 v1.3.1 新增 `OLEAUT32.dll`、`ole32.dll`，无第三方 DLL；UI Automation 通过系统 COM 获取。完整清单、日志哈希与字节一致性见 `build/v140-validation/review-20261206T091531+0800/before/build/v140-validation/artifact-integrity.json`。
+- **性能与配置**：idle: 1.94% CPU / 45.31MB；static: 0.39% CPU / 78.52MB；frozen: 0.39% CPU / 78.55MB；dynamic: 8.98% CPU / 78.79MB；off: 0.78% CPU / 3.31MB；dynamic **56.15fps**，frozen **0 重复帧**，7 项预算均通过；CPU 为单逻辑核心百分比。真实用户配置本轮前后 SHA-256 均为 `36e7c84084ab8b90ba051ddb9c6d5a0259c36bdadb04415569a2468f24c10d6c`，这不替代历史轮次的配置恢复记录。保留历史 dynamic 11.33% 及其他慢样本，不宣称所有运行都低于预算或已有普遍性能提升。
+- **正常产品图与 UI**：`MAG_DIAG` 未设置、隔离 APPDATA，刷新 **26** 张正常模式图、三张 `docs/settings*.png`；清单 `build/v140-validation/final-ui-20261205/ui-review/review-capture-manifest.json` 绑定最终 EXE。**14** 个中英状态场景（含焦点单开/双跟随）均在 75px 行内。v130 覆盖四主题×中英×125%/150% 字体、主按钮、分隔线与副屏绘制。首轮 features 的失败图实际为其他前台窗口，失败图及日志保留；复用已有激活函数并明确本测试窗口层级后通过，未放宽像素阈值。
+- **滤镜与覆盖边界**：MAG_DIAG 的 `active_filter` 来自实际绘制帧，历史 `filter_downgraded` 不能代表当前滤镜；隐藏设置窗不更新诊断，像素测试保持诊断可见且避开源区。原有安全策略可能把 Bicubic 降为 Bilinear，独立像素参考按实绘滤镜选择，阈值不变。v130 GPU 条件为低于 8ms **或**安全降级已生效，并保存原始慢数据；通过降级场景不代表每帧均低于 8ms。焦点覆盖当前独立 Win32 文本/按钮测试进程，不外推所有 UIA 提供方或提权/UAC 桌面；未新增 90°/180° 全方向或物理多 GPU 验证。
+
+- **必须保留的未达值与复测过程**：FocusTracker 已实测从 1 线程降为 0、放大镜与设置窗均隐藏；独立 10 秒空闲样本为 **0.31% CPU**，**未达到严格 0.00%**，不能用通过常规预算门禁代替此目标。受控同场景单次 v1.3.1/v1.4.0 空闲工作集为 **34.47/45.26MB**，均小于 50MB，但不声称内存完全无增加。runtime 未受控场景曾为 **14.06% / 12.19%**，原始失败留档；复用 measure_perf 的桌面背景仅限制资源采样阶段，10% 阈值不变，录键阶段移除背景并复用既有窗口激活函数。最终清单接续本轮同一冻结哈希的前 12 个已实跑通过门禁，runtime 重跑后继续最后 3 项；原始 gate-progress 与失败 attempt 保留，详见 resumed_from/resume_note 字段。
 ### 正式 v1.3.1 热修（仅 P0-6，2026-12-04；已正式发布）
 
 基线 `cc72e02`，全量编排 `python build/run_v131_final_acceptance.py` 在活动桌面串行重跑，**14/14 退出 0**，没有沿用成功缓存；v130 与 v131 两条命令合为一个版本回归门禁。每条子命令前后均核验 EXE、ZIP 和真实配置哈希，时间戳与结果见 `build/v131-validation/gates.json`；同一最终 EXE 的独立完整性审计 `python build/check_v131_final_artifacts.py` 退出 0。
@@ -623,3 +717,10 @@
 | 2026-12-04 | 立项 v1.3.1 热修 & v1.4.0 规划定稿 | 定位设置窗滚动花屏根因（`MoveWindow` 默认 `BitBlt` 脏搬移 + `WS_CLIPCHILDREN` 下 `InvalidateRect` 未重绘子控件），立项 `v1.3.1`（`P0-6`）；拍板 `D-5`/`D-6`，将 `B-2`（`P2-1`）与 `B-1`（`P2-2`）排入 `v1.4.0`，`B-3`～`B-6` 明确归档不做。 | 源码定位与工具链（`uiautomation.h`/`oleacc.h`）核验完成，待进入 `v1.3.1` 修复实施 |
 | 2026-12-04 | v1.3.1 P0-6 本地热修收口 | 原生无拷贝批量定位 + 稳定布局后全树重绘；补竖向边界与高精度滚轮；版本/manifest 升为 1.3.1 / 1.3.1.0。保留 `cc72e02` 基线与用户计划改动，P2-1/P2-2 未实施。 | 旧版最终红灯 64/147（32/56 像素）；新版 147/147、56 场景 mean/max 均 0；核心 6178、同一最终 EXE 14/14 门禁全绿；产物/配置哈希与性能对照见第九节、`build/v131-validation/` |
 | 2026-12-04 | v1.3.1 正式提交与发布 | 人工审查源码/红绿滚动截图/三方哈希通过；同步 README/STATUS/IMPROVEMENT_PLAN 后提交至 `main`、打附注 tag `v1.3.1`、推送远程并发布 GitHub Release（上传 `ScreenMagnifier-1.3.1.zip`）。 | 复跑 `./build.sh test` 6178/6178、资源检查 PASS、EXE 哈希 `fe176528...1d00`、ZIP 哈希 `8b1d15eb...3fe1a` 一致 |
+| 2026-12-05 | v1.4.0 P2-1 + P2-2 本地验收 | 在 `1fb53a3` 基线上按 P2-1 → P2-2 实施；更新 ID 1124/1209、25 项快捷键、独立 FocusTracker、三张正常模式设置图、README/STATUS/CLAUDE；B-3～B-6 未实施。 | 核心 6231/6231、v140 活动桌面 17/17、16/16 同一 EXE/ZIP 哈希门禁、资源检查及配置哈希一致；EXE `41cf6db3...d133` / ZIP `42ad3690...0781`；本地打包、未 commit/push/tag/发布。性能波动和验证边界见第九节 |
+| 2026-12-05 | v1.4.0 侧键与交互补修收口 | 吞键侧键禁用异步误释放；单键确认与可选滚轮保尺寸；刷新产品图、说明及完整性审计。 | 核心6242、v140 24/24、16/16同哈希门禁；EXE f76c9422fb3f313b827d3d90684f6573e968fbb9618f17c82da6066c988dc421 / ZIP 950aa5007db0349254734bb724c3d0ab74590462e2d0ea7a8cf5f59145faff68；未 commit/push/tag/发布；验证边界见第九节 |
+| 2026-12-06 | v1.4.0 五项审查回修 | 分离跟随锚点、过滤 WinEvent/复用带超时 UIA、默认/选区停止线程、单键 No 取消录键、滚轮刷新浮窗基准、peek 禁启焦点线程；同步文档三组漂移。 | 红灯核心 11/6269、桌面 11/35 失败 → 核心 6269/6269、v140 35/35、16/16 同哈希门禁；EXE 908cbfccd0f7570f5af80bc0c2fde2e9eaac7ea5519d29bc784bfa54326195b7 / ZIP 477465bc7a150296b9befd096f6f833c19e61f5f4e9817354a3a0835d3df06ae；隐藏空闲 0.16%，物理侧键待人工签收；未 commit/push/tag/发布 |
+| 2026-12-06 | v1.4.0 静置桌面复测 | 不改代码/产物/阈值，从头串行重跑全部门禁并单独测隐藏空闲。 | 核心 6269/6269、16/16，v140 35/35；隐藏空闲 0.00%，前轮 0.16%；验证边界见第九节 |
+| 2026-12-06 | v1.4.0 真机体验增量回修 | 侧键整窗录键/双击/内边距、固定窗滚轮等比尺寸、穿透旁显、可选关闭到托盘与首次气泡；复用原生能力，无新增依赖。 | 核心 6284、16/16 同哈希门禁、v140 57；隐藏空闲 0.16%，EXE bf817d24755fd26d9609e87ade914668bbfebceda39355c608aacc3527751649，ZIP 652fcd263f3a6071c5581da967c5a95e100aa5d54edbfb42be25635eec884a31；未 commit/push/tag/发布 |
+| 2026-12-06 | v1.4.0 程序内快捷键冲突回修 | 原生确认替换、单键双阶段确认、同键短路、稳定去重/启动提示、输入线程重复防御。 | 核心 6424 + 输入 37、UI 30、17/17 同哈希门禁；EXE b7d5c4d6ca3042802f48409a9db83c42d2ca77aa19cb6513d9ba6b4ea3823887 / ZIP a39a414504ddaf2e61364ff0cd2a6718ad9e76ac6380971f728c4323449bdc9b；未 commit/push/tag/发布 |
+| 2026-12-06 | v1.4.0 R-01 与重载最终收口 | 原生单次替换保护旧配置、双语运行期保存错误、完整重载；保留审查方 8 组增量；剪贴板夹具增加 OLE 拒绝防护。 | 核心 6483 + 输入 50、Python 10、19/19 从头串行同哈希门禁；收口 60；EXE 607c89358c090a3035609e55d24b865a1a51f3af018504a8a86ace28aa370419 / ZIP 4f255747c0e9273979a08fc6320bee06ba076f926ccc56617fcdf136a52e978a；历史性能与剪贴板失败保留，未 commit/push/tag/发布 |

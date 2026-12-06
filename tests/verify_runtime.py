@@ -259,7 +259,13 @@ def main() -> int:
     if CONFIG.exists():
         CONFIG.unlink()
 
-    p = launch()
+    from _desktop_fixture import create_desktop_fixture
+    fixture, _, _, _, _ = create_desktop_fixture()
+    try:
+        p = launch()
+    except BaseException:
+        fixture.destroy()
+        raise
     print(f"\nlaunched pid={p.pid}")
     h = k.OpenProcess(0x0400 | 0x1000, False, p.pid)
 
@@ -395,6 +401,9 @@ def main() -> int:
                 p.kill()
         if h:
             k.CloseHandle(h)
+        # The controlled backdrop belongs only to the resource-budget phase.
+        # Remove it before later real input/recording tests hit other windows.
+        fixture.destroy()
 
     # --- a chord another application owns is taken over, not lost ------------
     #
@@ -487,22 +496,21 @@ def main() -> int:
     # old registration to be released while the field is armed, and everything
     # to be back in force afterwards.
     def click_to_foreground(hwnd) -> bool:
-        """Bring a window forward the way a user does: by clicking it.
-
-        SetForegroundWindow from a process that is not itself in the foreground
-        is refused, and a refused call is silent -- the keystrokes then land in
-        whatever window does hold it, which reads as the program ignoring them.
-        A real click is always granted.
-        """
-        r = wt.RECT()
-        u.GetWindowRect(hwnd, ctypes.byref(r))
-        u.SetCursorPos(r.left + 40, r.top + 8)
-        time.sleep(0.2)
-        u.mouse_event(0x0002, 0, 0, 0, 0)
-        time.sleep(0.05)
-        u.mouse_event(0x0004, 0, 0, 0, 0)
-        time.sleep(0.4)
-        return u.GetForegroundWindow() == hwnd
+        from verify_v121 import activate_settings
+        ok = activate_settings(hwnd)
+        u.GetForegroundWindow.restype = wt.HWND
+        u.WindowFromPoint.argtypes = [wt.POINT]
+        u.WindowFromPoint.restype = wt.HWND
+        rect = wt.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(rect))
+        point = wt.POINT(rect.left+40, rect.top+8)
+        hit = u.WindowFromPoint(point)
+        hit_class = ctypes.create_unicode_buffer(80)
+        u.GetClassNameW(hit, hit_class, 80)
+        print(f"  activation: target={hwnd} foreground={u.GetForegroundWindow()} "
+              f"helper={ok} title_hit={hit}/{hit_class.value} rect="
+              f"{(rect.left,rect.top,rect.right,rect.bottom)}", flush=True)
+        return ok
 
     def field_text(hwnd) -> str:
         buf = ctypes.create_unicode_buffer(256)
@@ -539,25 +547,39 @@ def main() -> int:
         # Show/hide currently owns.
         field_hwnd = find_child(p3.pid, 1100 + ACTION["ShrinkWidth"])
         clicked = field_hwnd is not None
-        armed_text = ""
         released = False
-        hinted = False
+        duplicate_confirmed = False
+        unchanged_before_confirmation = False
         if clicked:
             click_control(field_hwnd)
             time.sleep(0.6)
-            armed_text = field_text(field_hwnd)
             released = not owns_m()
-            tap(0x4A)                       # a bare 'J': refused, and said so
-            time.sleep(0.8)
-            hinted = field_text(field_hwnd) not in ("", armed_text)
+            tap(0xA2)                       # LCtrl
+            tap(0xA4)                       # LAlt
+            tap(VK_M)
+            tap(VK_M, up=True)
+            tap(0xA4, up=True)
+            tap(0xA2, up=True)
+            time.sleep(1.8)
 
-        tap(0xA2)                           # LCtrl
-        tap(0xA4)                           # LAlt
-        tap(VK_M)
-        tap(VK_M, up=True)
-        tap(0xA4, up=True)
-        tap(0xA2, up=True)
-        time.sleep(1.8)
+            # Rebinding another action's chord now requires an explicit native
+            # duplicate confirmation. Do not leave it open for later cases.
+            dialogs = find(p3.pid, "#32770")
+            dialog = next((item[0] for item in dialogs if item[1]), None)
+            if dialog:
+                title = ctypes.create_unicode_buffer(256)
+                u.GetWindowTextW(dialog, title, len(title))
+                duplicate_confirmed = title.value in ("快捷键冲突", "Hotkey conflict")
+                old_field = find_child(p3.pid, 1100 + ACTION["ToggleMagnifier"])
+                unchanged_before_confirmation = (
+                    saved("hotkeys", {}).get("ShrinkWidth") != [MOD_CONTROL | MOD_ALT, VK_M]
+                    and old_field is not None and field_text(old_field) == "Ctrl+Alt+M")
+                u.SendMessageW(dialog, 0x0111, 6, None)  # WM_COMMAND / IDYES
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    if saved("hotkeys", {}).get("ShrinkWidth") == [MOD_CONTROL | MOD_ALT, VK_M]:
+                        break
+                    time.sleep(0.05)
 
         stored = None
         try:
@@ -567,13 +589,17 @@ def main() -> int:
         rebound = stored == [MOD_CONTROL | MOD_ALT, VK_M]
         owns_after = owns_m()
         still_hidden = overlay_visible(p3.pid) is None
+        previous_unbound = saved("hotkeys", {}).get("ToggleMagnifier") == [0, 0]
 
         rep.add("a chord the program already owns can be rebound",
                 foreground and owned_before and clicked and released and rebound
-                and owns_after and was_hidden and still_hidden,
+                and owns_after and was_hidden and still_hidden and duplicate_confirmed
+                and unchanged_before_confirmation and previous_unbound,
                 f"foreground={foreground} owned={owned_before} field={clicked} "
                 f"released while armed={released} rebound={stored} "
-                f"re-registered={owns_after}, the old action stayed put={still_hidden}")
+                f"re-registered={owns_after}, recording did not toggle={still_hidden}, "
+                f"duplicate confirmed={duplicate_confirmed}, unchanged before confirmation="
+                f"{unchanged_before_confirmation}, previous action unbound={previous_unbound}")
 
         # --- and the next field, clicked straight after this one -------------
         #
@@ -603,8 +629,44 @@ def main() -> int:
                 chained,
                 f"GrowWidth = {saved('hotkeys', {}).get('GrowWidth')} "
                 f"(Ctrl+Alt+N is [{MOD_CONTROL | MOD_ALT}, {0x4E}])")
-        rep.add("a key that needs a modifier is refused, and says so",
-                hinted, f"the field went from {armed_text!r} to a refusal notice")
+
+        # Bare keys are allowed after an explicit conflict warning. Handle the
+        # modal confirmation before any further app interaction, then require
+        # the new binding to be persisted only after confirmation.
+        warning_title = ""
+        warning_visible = False
+        saved_before_confirmation = None
+        single_key_saved = False
+        if field_hwnd is not None:
+            click_control(field_hwnd)
+            time.sleep(0.4)
+            tap(0x4A)                       # 'J'
+            tap(0x4A, up=True)
+            deadline = time.monotonic() + 2
+            dialog = None
+            while time.monotonic() < deadline:
+                dialogs = find(p3.pid, "#32770")
+                dialog = next((item[0] for item in dialogs if item[1]), None)
+                if dialog:
+                    break
+                time.sleep(0.03)
+            if dialog:
+                title_buffer = ctypes.create_unicode_buffer(256)
+                u.GetWindowTextW(dialog, title_buffer, len(title_buffer))
+                warning_title = title_buffer.value
+                warning_visible = ("single-key" in warning_title.lower() or
+                                   "单键" in warning_title)
+                saved_before_confirmation = saved("hotkeys", {}).get("ShrinkWidth")
+                u.SendMessageW(dialog, 0x0111, 6, 0)  # WM_COMMAND / IDYES
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    single_key_saved = saved("hotkeys", {}).get("ShrinkWidth") == [0, 0x4A]
+                    if single_key_saved:
+                        break
+                    time.sleep(0.05)
+        rep.add("a bare key warns before binding and saves after confirmation",
+                warning_visible and saved_before_confirmation != [0, 0x4A] and single_key_saved,
+                f"title={warning_title!r} before={saved_before_confirmation} saved={single_key_saved}")
 
         press(p3.pid, "Quit")
         try:

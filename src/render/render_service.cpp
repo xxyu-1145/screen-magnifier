@@ -1606,6 +1606,9 @@ struct RenderService::Impl {
             ++drawn;
         }
         if (drawn > 0) {
+            stats.active_filter = bicubic ? ScaleFilter::Bicubic
+                                         : (sampler == sampler_point ? ScaleFilter::Point
+                                                                     : ScaleFilter::Bilinear);
             draw_cursor_overlay(visible_src, dest, mask_rect, shape_id, corner_px, opacity);
         }
         end_gpu_timer();

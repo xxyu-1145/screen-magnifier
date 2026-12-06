@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
@@ -151,6 +152,117 @@ Q16 ladder_step(Q16 current, int direction) noexcept {
         return kLadder[0];
     }
     return current;
+}
+
+bool focus_rect_is_valid(RectPx focus_rect, RectPx work_area) noexcept {
+    const RectPx focus = normalize(focus_rect);
+    const RectPx work = normalize(work_area);
+    if (is_empty(focus) || is_empty(work)) return false;
+    const Px work_w = width_of(work);
+    const Px work_h = height_of(work);
+    return static_cast<std::int64_t>(width_of(focus)) <=
+               static_cast<std::int64_t>(work_w) * 60 / 100 &&
+           static_cast<std::int64_t>(height_of(focus)) <=
+               static_cast<std::int64_t>(work_h) * 60 / 100;
+}
+
+bool focus_point_is_valid(PointPx focus_point, RectPx work_area) noexcept {
+    const RectPx work = normalize(work_area);
+    return !is_empty(work) && focus_point.x >= work.left && focus_point.x < work.right &&
+           focus_point.y >= work.top && focus_point.y < work.bottom;
+}
+
+bool focus_caret_rect_center(double x, double y, double w, double h,
+                             RectPx work_area, PointPx& out_center) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) {
+        return false;
+    }
+    if (w < 0.0 || h < 0.0 || (w <= 0.0 && h <= 0.0)) return false;
+    constexpr double kMinPx = static_cast<double>(std::numeric_limits<Px>::min());
+    constexpr double kMaxPx = static_cast<double>(std::numeric_limits<Px>::max());
+    if (x < kMinPx || x > kMaxPx || y < kMinPx || y > kMaxPx || w > kMaxPx || h > kMaxPx) {
+        return false;
+    }
+    if (w > kMaxPx - x || h > kMaxPx - y) return false;
+    const double x2 = x + w;
+    const double y2 = y + h;
+    if (x2 < kMinPx || x2 > kMaxPx || y2 < kMinPx || y2 > kMaxPx) return false;
+
+    const Px left = static_cast<Px>(std::floor(x));
+    const Px top = static_cast<Px>(std::floor(y));
+    Px right = static_cast<Px>(std::ceil(x2));
+    Px bottom = static_cast<Px>(std::ceil(y2));
+    if (right <= left) right = (left < std::numeric_limits<Px>::max()) ? (left + 1) : left;
+    if (bottom <= top) bottom = (top < std::numeric_limits<Px>::max()) ? (top + 1) : top;
+    if (static_cast<std::int64_t>(right) - left > std::numeric_limits<Px>::max() ||
+        static_cast<std::int64_t>(bottom) - top > std::numeric_limits<Px>::max()) {
+        return false;
+    }
+    const RectPx rect{left, top, right, bottom};
+    const PointPx candidate{static_cast<Px>(std::llround(x + w * 0.5)),
+                            static_cast<Px>(std::llround(y + h * 0.5))};
+    if (!focus_rect_is_valid(rect, work_area) || !focus_point_is_valid(candidate, work_area)) {
+        return false;
+    }
+    out_center = candidate;
+    return true;
+}
+
+std::uint32_t focus_debounce_delay_ms(std::uint64_t now_ms, std::uint64_t& first_pending_ms,
+                                      std::uint32_t debounce_ms,
+                                      std::uint32_t max_wait_ms) noexcept {
+    if (debounce_ms == 0u || max_wait_ms == 0u) return 0u;
+    if (first_pending_ms == 0u || now_ms < first_pending_ms) {
+        first_pending_ms = now_ms;
+        return debounce_ms < max_wait_ms ? debounce_ms : max_wait_ms;
+    }
+    const std::uint64_t elapsed = now_ms - first_pending_ms;
+    if (elapsed >= max_wait_ms) return 0u;
+    const std::uint64_t remaining = max_wait_ms - elapsed;
+    return static_cast<std::uint32_t>(remaining < debounce_ms ? remaining : debounce_ms);
+}
+
+bool FocusArbiter::moved_beyond(PointPx a, PointPx b, Px dead_zone) noexcept {
+    const std::int64_t dx = static_cast<std::int64_t>(a.x) - b.x;
+    const std::int64_t dy = static_cast<std::int64_t>(a.y) - b.y;
+    return dx * dx + dy * dy > static_cast<std::int64_t>(dead_zone) * dead_zone;
+}
+
+bool FocusArbiter::on_mouse(PointPx target) noexcept {
+    if (source_ == FocusSource::Focus) {
+        // The first cursor sample only establishes a real mouse anchor. Focus
+        // coordinates must never be used to measure mouse displacement.
+        if (!have_mouse_) {
+            last_mouse_ = target;
+            have_mouse_ = true;
+            return false;
+        }
+        if (!moved_beyond(target, last_mouse_, dead_zone_px_)) return false;
+    }
+    last_mouse_ = target;
+    have_mouse_ = true;
+    source_ = FocusSource::Mouse;
+    return true;
+}
+
+bool FocusArbiter::on_focus(const FocusSampled& sample, RectPx work_area) noexcept {
+    if (!focus_point_is_valid(sample.target_px, work_area)) return false;
+    if (have_focus_ && !moved_beyond(sample.target_px, last_focus_, 1)) return false;
+    last_focus_ = sample.target_px;
+    have_focus_ = true;
+    source_ = FocusSource::Focus;
+    return true;
+}
+
+std::optional<PointPx> active_tracking_target(bool follow_cursor, bool follow_focus,
+                                              FocusSource source, PointPx mouse_target,
+                                              PointPx focus_target) noexcept {
+    if (!follow_cursor && !follow_focus) return std::nullopt;
+    if (follow_cursor && !follow_focus) return mouse_target;
+    if (source == FocusSource::Focus) return focus_target;
+    if (follow_cursor && (source == FocusSource::Mouse || source == FocusSource::Fixed))
+        return mouse_target;
+    return std::nullopt;
 }
 
 // ---------------------------------------------------------------------------

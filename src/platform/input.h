@@ -78,6 +78,19 @@ public:
 
     // Human-readable diagnosis of the last chord that failed to register.
     std::string registration_report() const;
+    DWORD thread_id_for_diagnostics() const noexcept { return thread_id_.load(); }
+    bool low_level_active_for_diagnostics() const noexcept { return ll_enabled_.load(); }
+    bool peek_held_for_diagnostics() const noexcept { return peek_held_.load(); }
+    bool pending_peek_release_for_diagnostics() const noexcept {
+        return pending_peek_release_.load(std::memory_order_acquire);
+    }
+    std::uint32_t peek_vk_for_diagnostics() const noexcept {
+        return peek_vk_.load(std::memory_order_acquire);
+    }
+    unsigned key_event_count_for_diagnostics() const noexcept { return key_event_count_.load(); }
+    unsigned peek_press_count_for_diagnostics() const noexcept { return peek_press_count_.load(); }
+    unsigned peek_poll_release_count_for_diagnostics() const noexcept { return peek_poll_release_count_.load(); }
+    unsigned peek_input_release_count_for_diagnostics() const noexcept { return peek_input_release_count_.load(); }
 
 private:
     void thread_main();
@@ -91,11 +104,12 @@ private:
     void apply_cursor_poll_requests();
     void update_poll_timer();
     void poll_cursor();
+    void clear_peek_held() noexcept;
 
     BoundedEventBus& bus_;
     std::thread thread_;
     std::atomic<bool> running_{false};
-    DWORD thread_id_{0};
+    std::atomic<DWORD> thread_id_{0};
 
     mutable std::mutex mutex_;
     std::array<HotkeyChord, kHotkeyCount> chords_{};
@@ -124,11 +138,25 @@ private:
     HHOOK ll_hook_{nullptr};
     HHOOK ll_mouse_hook_{nullptr};
     std::atomic<bool> ll_enabled_{false};
+    std::atomic<unsigned> key_event_count_{0};
+    std::atomic<unsigned> peek_press_count_{0};
+    std::atomic<unsigned> peek_poll_release_count_{0};
+    std::atomic<unsigned> peek_input_release_count_{0};
     // Whether the hook was in force when the chords were released for a rebind,
     // so resuming restores the arrangement the user actually had. Input thread
     // only.
     bool ll_resume_{false};
     bool suspended_{false};
+    std::atomic<bool> peek_held_{false};
+    std::atomic<bool> pending_peek_release_{false};
+    // True only for keyboard/WM_HOTKEY press paths whose key-up state remains
+    // observable through GetAsyncKeyState. Mouse hook presses are swallowed.
+    bool peek_poll_release_{false};
+    std::atomic<std::uint32_t> peek_vk_{0};
+    // Input-thread-only repeat suppression and paired mouse-UP swallowing.
+    std::array<std::uint32_t, kHotkeyCount> ll_held_vks_{};
+    std::size_t ll_held_vk_count_{0};
+    std::uint8_t swallowed_mouse_mask_{0};
 };
 
 }  // namespace mag

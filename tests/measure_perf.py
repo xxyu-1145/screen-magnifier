@@ -138,7 +138,7 @@ def sample(handle, seconds=4.0):
 def main():
     import argparse
     import json
-    import tkinter as tk
+    from _desktop_fixture import create_desktop_fixture
     from pathlib import Path
     import verify_v120 as app
 
@@ -158,24 +158,7 @@ def main():
     k.CloseHandle.argtypes = [wt.HANDLE]
     psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PMC), wt.DWORD]
 
-    # Cover changing wallpaper, clocks and other apps on ALL physical screens.
-    # The magnifier is shown afterwards, above this one plain test canvas.
-    vx, vy, vw, vh = (u.GetSystemMetrics(i) for i in (76, 77, 78, 79))
-    fixture = tk.Tk()
-    fixture.overrideredirect(True)
-    fixture.geometry(f"{vw}x{vh}+0+0")
-    canvas = tk.Canvas(fixture, highlightthickness=0, bg="#608080")
-    canvas.pack(fill="both", expand=True)
-    block = canvas.create_rectangle(100-vx, 100-vy, 420-vx, 340-vy, fill="#204060", outline="")
-    fixture.update()
-    u.GetParent.argtypes = [wt.HWND]
-    u.GetParent.restype = wt.HWND
-    wrapper = u.GetParent(fixture.winfo_id()) or fixture.winfo_id()
-    u.SetWindowPos(wt.HWND(wrapper), wt.HWND(-1), vx, vy, vw, vh, 0x10)
-    fixture.update()
-    fixture_rect = wt.RECT()
-    u.GetWindowRect(wt.HWND(wrapper), ctypes.byref(fixture_rect))
-    print(f"fixture rect={(fixture_rect.left, fixture_rect.top, fixture_rect.right, fixture_rect.bottom)}", flush=True)
+    fixture, canvas, block, vx, vy = create_desktop_fixture()
     app.CONFIG.parent.mkdir(parents=True, exist_ok=True)
     app.CONFIG.write_text(json.dumps({
         "selection_bounds_px": [100, 100, 420, 340], "factor_q16": 4*65536,

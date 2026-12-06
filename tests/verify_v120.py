@@ -52,6 +52,8 @@ u.EmptyClipboard.argtypes = []
 u.EmptyClipboard.restype = wt.BOOL
 u.EnumClipboardFormats.argtypes = [wt.UINT]
 u.EnumClipboardFormats.restype = wt.UINT
+u.GetClipboardFormatNameW.argtypes = [wt.UINT, wt.LPWSTR, ctypes.c_int]
+u.GetClipboardFormatNameW.restype = ctypes.c_int
 u.GetClipboardData.argtypes = [wt.UINT]
 u.GetClipboardData.restype = wt.HANDLE
 u.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
@@ -473,18 +475,35 @@ def _clipboard_formats() -> list[int] | None:
         u.CloseClipboard()
 
 
+def _clipboard_transport_formats(formats: list[int]) -> list[int]:
+    """OLE transport metadata cannot be preserved as independent HGLOBAL bytes."""
+    unsafe = []
+    for fmt in formats:
+        name = ctypes.create_unicode_buffer(256)
+        if u.GetClipboardFormatNameW(fmt, name, len(name)) and name.value.casefold() in {
+            "dataobject", "ole private data"
+        }:
+            unsafe.append(fmt)
+    return unsafe
+
+
 def snapshot_clipboard() -> tuple[dict | None, str]:
-    """Preserve native formats, with OLE fallback for delayed virtual-file data."""
-    data_object = ctypes.c_void_p()
-    ole_hr = int(ole.OleGetClipboard(ctypes.byref(data_object)))
-    ole_pointer = int(data_object.value) if ole_hr >= 0 and data_object.value else None
+    """Preserve copyable native data; refuse opaque transport before testing."""
+    formats = _clipboard_formats()
+    if formats is None:
+        return None, "could not enumerate the clipboard before preservation"
+    unsafe_error = (
+        "clipboard contains opaque OLE transport metadata; copy non-sensitive plain "
+        "text before running this test (clipboard has not been changed)"
+    )
+    if _clipboard_transport_formats(formats):
+        return None, unsafe_error
 
     for _ in range(5):
         if u.OpenClipboard(None):
             break
         time.sleep(0.05)
     else:
-        _release_data_object(ole_pointer)
         return None, "could not open the clipboard to preserve its current contents"
 
     snapshot: list[dict] = []
@@ -497,6 +516,10 @@ def snapshot_clipboard() -> tuple[dict | None, str]:
             if fmt == 0:
                 break
             formats.append(fmt)
+        # Recheck while open: clipboard ownership may have changed since preflight.
+        if _clipboard_transport_formats(formats):
+            return None, unsafe_error
+        for fmt in formats:
             source = u.GetClipboardData(fmt)
             if not source:
                 errors.append(f"clipboard format {fmt} has no readable data handle")
@@ -540,17 +563,9 @@ def snapshot_clipboard() -> tuple[dict | None, str]:
 
     result = {"entries": snapshot, "formats": formats, "ole_object": None, "ole_fallback": False}
     if errors:
-        if not ole_pointer:
-            for entry in snapshot:
-                _release_clipboard_entry(entry)
-            return None, f"{'; '.join(errors)} (OLE preservation unavailable, HRESULT=0x{ole_hr & 0xffffffff:08x})"
         for entry in snapshot:
             _release_clipboard_entry(entry)
-        result["entries"] = []
-        result["ole_object"] = ole_pointer
-        result["ole_fallback"] = True
-    else:
-        _release_data_object(ole_pointer)
+        return None, '; '.join(errors) + "; copy non-sensitive plain text before testing"
     return result, ""
 
 

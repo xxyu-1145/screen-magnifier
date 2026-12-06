@@ -13,8 +13,18 @@ import time
 os.environ["MAG_DIAG"] = "1"
 
 import verify_v120 as h
+from verify_v121 import activate_settings
 
 u = h.u
+
+
+def ensure_settings_foreground(hwnd):
+    return u.GetForegroundWindow() == hwnd or activate_settings(hwnd)
+
+
+def active_filter_name(status: str) -> str | None:
+    match = re.search(r"active_filter=(\d+)", status)
+    return {2: "Bilinear", 3: "Bicubic"}.get(int(match.group(1))) if match else None
 
 
 def settings_paint_checks(check, spawned):
@@ -26,7 +36,7 @@ def settings_paint_checks(check, spawned):
     import hashlib
     import winreg
     from PIL import ImageGrab
-    from _settings_ui import set_drawers
+    from _settings_ui import set_drawers, layout_issues, text_fit_issues
     from verify_multimonitor import enum_monitors
     from verify_visual import crop_virtual
 
@@ -60,6 +70,8 @@ def settings_paint_checks(check, spawned):
             set_drawers(parent)
             l, t, _, _ = monitor["work"]
             u.SetWindowPos(parent, w.HWND(-1), l+40, t+40, 0, 0, 0x1 | 0x10)
+            check(f"{monitor['dpi']} DPI: test window is foreground for pixel sampling",
+                  ensure_settings_foreground(parent))
             time.sleep(.25)
             dpi = u.GetDpiForWindow(parent)
             check(f"paint window uses actual monitor DPI {monitor['dpi']}", dpi == monitor["dpi"])
@@ -87,6 +99,9 @@ def settings_paint_checks(check, spawned):
                         left = [header.getpixel((x, 0)) for x in range(px(16), client.right//2)]
                         right = [header.getpixel((x, 0)) for x in range(client.right//2, client.right-px(16))]
                         label = f"{dpi} DPI/{lang}/{theme}/{'expanded' if expanded else 'compact'}"
+                        issues = layout_issues(parent) + text_fit_issues(parent)
+                        check(f"{label}: all controls fit without overlap or truncation",
+                              not issues, "; ".join(issues[:8]))
                         rule_ok = all(colour == separator for colour in left+right)
                         check(f"{label}: Header separator continuous across title and right half", rule_ok,
                               f"left={sum(x==separator for x in left)}/{len(left)}, "
@@ -162,10 +177,12 @@ def settings_checks(check, spawned):
     p = h.launch(tracker=spawned)
     try:
         parent = h.windows(p.pid, "MagControlWindow")[0][0]
+        check("settings window activates for desktop assertions",
+              ensure_settings_foreground(parent))
         controls = {i: h.find_child(p.pid, i) for i in (1250, 1251, 1210, 1100)}
         check("two native drawer buttons exist with stable IDs", all(controls.values()))
         check("advanced and all hotkeys start hidden", all(
-            not u.IsWindowVisible(h.find_child(p.pid, i)) for i in [1210, *range(1100, 1124)]))
+            not u.IsWindowVisible(h.find_child(p.pid, i)) for i in [1210, *range(1100, 1125)]))
         if not all(controls.values()):
             return
         def rect():
@@ -179,7 +196,7 @@ def settings_checks(check, spawned):
         check("expanded advanced and hotkeys are visible", all(u.IsWindowVisible(controls[i]) for i in (1210, 1100)))
         set_drawers(parent)
         check("collapse restores compact height", rect()[3]-rect()[1] == compact[3]-compact[1])
-        check("collapse retains all 24 fields", all(h.find_child(p.pid, i) for i in range(1100, 1124)))
+        check("collapse retains all 25 fields", all(h.find_child(p.pid, i) for i in range(1100, 1125)))
         u.SendMessageW(controls[1100],0x201,1,0)
         text = c.create_unicode_buffer(128)
         u.SendMessageW(controls[1100],0xD,128,c.byref(text))
@@ -239,6 +256,8 @@ def settings_checks(check, spawned):
                     # The desktop may be in use. Raise only our test window
                     # while sampling; record an obscured sample as a failure.
                     u.SetWindowPos(parent,w.HWND(-1),0,0,0,0,0x1|0x2|0x10)
+                    check(f"{lang}/{theme}/{expanded}: test window is foreground for pixel sampling",
+                          ensure_settings_foreground(parent))
                     u.SendMessageW(parent, 0x115, 6, 0)  # SB_TOP
                     time.sleep(.12)
                     issues = layout_issues(parent) + text_fit_issues(parent)
@@ -301,16 +320,20 @@ def settings_checks(check, spawned):
         check("System theme survives ImmersiveColorSet notification", p.poll() is None and h.read_cfg().get("ui_theme") == "system")
         set_drawers(parent)
         tips = h.windows(p.pid, "tooltips_class32")
-        check("native Tooltip window owns all explanatory targets", bool(tips) and
-              u.SendMessageW(tips[0][0], 0x400+13, 0, 0) == 15)
+        tooltip_count = u.SendMessageW(tips[0][0], 0x400+13, 0, 0) if tips else -1
+        check("native Tooltip window owns all explanatory targets",
+              bool(tips) and tooltip_count == 17,
+              f"count={tooltip_count}, expected 17")
         if tips:
             native = NativeTooltip(p.pid, parent, tips[0][0])
             try:
                 for lang_id, lang in ((200,"zh"), (201,"en")):
                     h.settings_send(h.find_child(p.pid,lang_id),h.BM_CLICK,0,0)
                     time.sleep(.15)
-                    for ident, expected in ((1204,"fixed region"),(1205,"proportionally"),
+                    for ident, expected in ((1204,"fixed region"),(1209,"fixed region"),
+                                            (1205,"proportionally"),
                                             (1206,"app beneath"),(1207,"app beneath"),(1208,"app beneath"),
+                                            (1233,"window dimensions"),
                                             (1202,"milliseconds"),(1203,"milliseconds"),
                                             (1024,"preset 1"),(1027,"preset 4")):
                         value = native.text(h.find_child(p.pid,ident))
@@ -327,7 +350,7 @@ def settings_checks(check, spawned):
                 target = h.find_child(p.pid,1204)
                 r = w.RECT()
                 u.GetWindowRect(target,c.byref(r))
-                u.SetForegroundWindow(parent)
+                ensure_settings_foreground(parent)
                 u.SetCursorPos(r.left+25,r.top+(r.bottom-r.top)//2)
                 time.sleep(.9)
                 check("Tooltip appears non-intrusively on real hover", bool(u.IsWindowVisible(tips[0][0])) and
@@ -351,7 +374,7 @@ def settings_checks(check, spawned):
         # Both hints must use the actual rebound shortcut, and retranslate.
         set_drawers(parent, hotkeys=True)
         chord = h.find_child(p.pid,1101)
-        u.SetForegroundWindow(parent)
+        ensure_settings_foreground(parent)
         u.SendMessageW(chord,0x201,1,0)
         try:
             u.keybd_event(0x11,0,0,0)
@@ -443,6 +466,21 @@ def main():
         time.sleep(.2)
 
     def resize(p, width, height):
+        # A preset changes native geometry before the 500ms settings sync.
+        # Wait for that prior change to reach the EDITs; otherwise the pending
+        # sync can overwrite our new dimensions just before Apply reads them.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            fields = []
+            for ident in (h.ID_OUT_W, h.ID_OUT_H):
+                value = c.create_unicode_buffer(32)
+                u.SendMessageW(h.find_child(p.pid, ident), h.WM_GETTEXT, len(value), c.byref(value))
+                fields.append(int(value.value) if value.value.isdigit() else -1)
+            if tuple(fields) == size(p):
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError(f'output size controls are stale: fields={fields}, window={size(p)}')
         for ident, value in ((h.ID_OUT_W, width), (h.ID_OUT_H, height)):
             u.SendMessageW(h.find_child(p.pid, ident), 0x000C, 0,
                            c.create_unicode_buffer(str(value)))
@@ -730,13 +768,22 @@ def main():
         canvas.delete("all")
         canvas.create_image(0, 0, anchor="nw", image=photo)
         swatch.update()
-        u.ShowWindow(cw, 0)
+        # A hidden settings window intentionally stops publishing diagnostics.
+        # Keep it visible, away from both the source and output, so the filter
+        # state belongs to the pixels captured below rather than an old label.
+        probe_monitor = next((m for m in monitors if not m["primary"]), None)
+        probe_x, probe_y = ((probe_monitor["work"][0]+20, probe_monitor["work"][1]+20)
+                            if probe_monitor else (work.right-840, work.top+20))
+        u.SetWindowPos(w.HWND(cw), w.HWND(0), probe_x, probe_y, 0, 0, 0x1|0x4|0x10)
+        u.ShowWindow(cw, 4)
         def kernel(t):
             t = abs(t)
             return (1.5*t-2.5)*t*t+1 if t <= 1 else ((-.5*t+2.5)*t-4)*t+2 if t < 2 else 0
         for factor, preset in ((4, 1021), (8, 1022)):
             click(p, preset)
             resize(p, 400, 320)
+            check(f'{factor}x pixel oracle uses the requested 400x320 aperture',
+                  size(p) == (400, 320), f'actual={size(p)}')
             click(p, 1213)
             time.sleep(.5)
             bounds = h.read_cfg()["selection_bounds_px"]
@@ -762,18 +809,35 @@ def main():
                 if tick and (not samples or samples[-1]["ticks"] != int(tick.group(1))):
                     samples.append({"ticks": int(tick.group(1)), "status": status})
             end_frames = frames()
-            gpu = re.search(r"gpu=([0-9.]+)ms", h.status_line(p.pid))
             check(f"{factor}x Bicubic timing observes fresh controlled frames",
                   len(samples) >= 2 and end_frames > start_frames >= 0,
                   f"{start_frames}->{end_frames}, fresh snapshots={len(samples)}")
             (out/f"bicubic-{factor}x-timing.json").write_text(json.dumps(samples, indent=2), encoding="utf-8")
-            u.ShowWindow(cw, 0)
-            time.sleep(.15)
+            # The UI publishes every 500ms; wait for a new snapshot with the
+            # settings HWND still visible before sampling the output.
+            time.sleep(.65)
+            status_before = h.status_line(p.pid)
+            filter_before = active_filter_name(status_before)
             screen = ImageGrab.grab(all_screens=True).convert("RGB")
             source = crop_virtual(screen, (left-2, top-2, left+vw+2, top+vh+2))
             actual = image().convert("RGB")
+            status_after = h.status_line(p.pid)
+            filter_after = active_filter_name(status_after)
+            if filter_before != filter_after:
+                time.sleep(.15)
+                status_after = h.status_line(p.pid)
+                screen = ImageGrab.grab(all_screens=True).convert("RGB")
+                source = crop_virtual(screen, (left-2, top-2, left+vw+2, top+vh+2))
+                actual = image().convert("RGB")
+                filter_after = active_filter_name(status_after)
+            effective_filter = filter_after or filter_before
+            check(f"{factor}x Bicubic reports its effective sampling filter",
+                  effective_filter in {"Bilinear", "Bicubic"}, status_after[-180:])
+            gpu = re.search(r"gpu=([0-9.]+)ms", status_after)
             actual.save(out / f"bicubic-{factor}x.png")
+            source.save(out / f"bicubic-{factor}x-source.png")
             errors = []
+            oracle = kernel if effective_filter == "Bicubic" else lambda t: max(0.0, 1.0-abs(t))
             for y in range(24, 296, 23):
                 for x in range(24, 376, 7):
                     px, py = 2+(x+.5)/factor-.5, 2+(y+.5)/factor-.5
@@ -781,19 +845,26 @@ def main():
                     want = [0., 0., 0.]
                     for sy in range(iy-1, iy+3):
                         for sx in range(ix-1, ix+3):
-                            weight = kernel(px-sx)*kernel(py-sy)
+                            weight = oracle(px-sx)*oracle(py-sy)
                             colour = source.getpixel((sx, sy))
                             for channel in range(3):
                                 want[channel] += colour[channel]*weight
                     got = actual.getpixel((x, y))
                     errors.extend(abs(got[i]-max(0, min(255, round(want[i])))) for i in range(3))
             mean = sum(errors)/len(errors)
-            check(f"{factor}x Bicubic matches independent Catmull-Rom pixel oracle", mean < .75 and max(errors) <= 3,
+            oracle_name = "Catmull-Rom" if effective_filter == "Bicubic" else "linear"
+            check(f"{factor}x {effective_filter or 'Bicubic'} matches independent {oracle_name} pixel oracle",
+                  mean < .75 and max(errors) <= 3,
                   f"mean={mean:.3f}, max={max(errors)}")
-            check(f"{factor}x Bicubic GPU time below 8ms downgrade threshold",
-                  bool(gpu and 0 < float(gpu.group(1)) < 8), gpu.group(0) if gpu else "missing measurement")
+            # A slow timestamp is valid when the documented safety fallback is
+            # active; retain the raw value rather than retrying for a fast one.
+            check(f"{factor}x GPU budget is met or the safety filter is active",
+                  bool(gpu and 0 < float(gpu.group(1)) and
+                       (float(gpu.group(1)) < 8 or effective_filter == "Bilinear")),
+                  f"{gpu.group(0) if gpu else 'missing measurement'}, effective={effective_filter}")
             canvas.delete(probe)
             swatch.update()
+        u.ShowWindow(cw, 0)
         # Layered pass-through must not survive into hidden/composition teardown.
         for i in range(3):
             if i == 1:

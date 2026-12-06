@@ -33,6 +33,7 @@ struct RenderStats {
     std::uint64_t frames_skipped{0};
     std::uint64_t capture_timeouts{0};
     std::uint64_t device_resets{0};
+    ScaleFilter active_filter{ScaleFilter::Auto};
     bool filter_downgraded{false};
     // How far the last iteration of the render loop got. A stalled loop is
     // otherwise indistinguishable from a desktop that simply is not changing,

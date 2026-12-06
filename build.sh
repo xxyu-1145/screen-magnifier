@@ -52,7 +52,7 @@ COMMON=(
 LIBS=(
   -ld3d11 -ldxgi -ldcomp -lgdiplus
   -luser32 -lgdi32 -ldwmapi -lshell32 -lole32 -lshcore
-  -lcomctl32 -lmsimg32 -luxtheme -ladvapi32 -lwinmm -ldbghelp
+  -lcomctl32 -lmsimg32 -luxtheme -ladvapi32 -lwinmm -ldbghelp -loleaut32 -loleacc -luiautomationcore
 )
 
 SOURCES=(
@@ -64,9 +64,11 @@ SOURCES=(
   "$ROOT/src/core/config.cpp"
   "$ROOT/src/core/i18n.cpp"
   "$ROOT/src/platform/topology.cpp"
+  "$ROOT/src/platform/config_file.cpp"
   "$ROOT/src/platform/app_icon.cpp"
   "$ROOT/src/platform/autostart.cpp"
   "$ROOT/src/platform/input.cpp"
+  "$ROOT/src/platform/focus_tracker.cpp"
   "$ROOT/src/platform/tray.cpp"
   "$ROOT/src/capture/dxgi_capture.cpp"
   "$ROOT/src/capture/gdi_capture.cpp"
@@ -142,6 +144,13 @@ case "$MODE" in
       -o "$BUILD/test_core.exe" \
       -lkernel32 -luser32 -ladvapi32
     "$BUILD/test_core.exe"
+    echo "== input registration tests =="
+    "$ZIG" "${COMMON[@]}" -O2 "$ROOT/tests/test_input_hotkeys.cpp" \
+      "$ROOT/src/platform/input.cpp" "$ROOT/src/core/config.cpp" \
+      "$ROOT/src/core/event_bus.cpp" "$ROOT/src/core/i18n.cpp" \
+      "$ROOT/src/core/hit_test.cpp" -o "$BUILD/test_input_hotkeys.exe" \
+      -lkernel32 -luser32 -ladvapi32
+    "$BUILD/test_input_hotkeys.exe"
     ;;
   package)
     # The shippable artifacts: one executable with its resources embedded, and

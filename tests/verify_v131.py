@@ -18,6 +18,7 @@ import time
 
 from PIL import ImageChops, ImageGrab
 import verify_v120 as h
+from verify_v121 import activate_settings
 from _settings_ui import set_drawers
 from verify_multimonitor import enum_monitors
 from verify_visual import crop_virtual
@@ -54,6 +55,10 @@ class GUITHREADINFO(c.Structure):
 
 u.GetGUIThreadInfo.argtypes = [w.DWORD, c.POINTER(GUITHREADINFO)]
 u.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+
+
+def ensure_settings_foreground(hwnd):
+    return u.GetForegroundWindow() == hwnd or activate_settings(hwnd)
 
 
 def scroll_info(parent, axis):
@@ -203,7 +208,8 @@ def main():
                     px = lambda value: (value*dpi+48)//96
                     u.SetWindowPos(parent, None, left+40, top+40,
                                    min(px(760), right-left-80), min(px(600), bottom-top-80), 0x4)
-                    u.SetForegroundWindow(parent)
+                    check(f"{theme}-{dpi}dpi: settings window activates before desktop input",
+                          ensure_settings_foreground(parent))
                     u.SetCursorPos(right-8, bottom-8)
                     prefix = f"{theme}-{dpi}dpi"
 
@@ -212,12 +218,12 @@ def main():
                         # repairing pending child paint on its behalf.
                         c.WinDLL("dwmapi").DwmFlush()
                         before = positions(parent)
-                        clear_actual = unobscured(parent)
+                        clear_actual = ensure_settings_foreground(parent) and unobscured(parent)
                         actual = capture_client(parent)
                         u.RedrawWindow(parent, None, None, 0x1 | 0x80 | 0x100)
                         drain_paint(parent)
+                        clear_reference = ensure_settings_foreground(parent) and unobscured(parent)
                         reference = capture_client(parent)
-                        clear_reference = unobscured(parent)
                         diff = ImageChops.difference(actual, reference)
                         hist = diff.histogram()
                         total = sum(count*(index % 256) for index, count in enumerate(hist))

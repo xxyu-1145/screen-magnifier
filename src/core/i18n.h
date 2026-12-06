@@ -36,7 +36,7 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(SectionStartup, "启动与兼容", "Startup and compatibility")                          \
     X(PresetValues, "预设倍率 · 1 / 2 / 3 / 4", "Preset values · 1 / 2 / 3 / 4")            \
     X(AdvancedDrawer, "高级设置（渲染、滤镜与启动）", "Advanced (rendering, filters, startup)") \
-    X(HotkeysDrawer, "快捷键设置（24 项）", "Hotkeys (24 actions)")                        \
+    X(HotkeysDrawer, "快捷键设置（25 项）", "Hotkeys (25 actions)")                        \
     X(HotkeysShortHint, "点击录键 · Backspace 清空", "Click to record · Backspace clears")  \
     X(UiThemeLabel, "主题", "Theme")                                                      \
     X(UiThemeSwiss, "极简", "Minimal")                                                    \
@@ -45,10 +45,14 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(UiThemeSystem, "跟随", "Auto")                                                      \
     X(TipFollowCursor, "采样中心跟随鼠标；关闭后恢复原固定选区，不改动已保存选区。",           \
       "The sampled centre follows the cursor. Turning this off restores your fixed region without changing saved regions.") \
+    X(TipFollowFocus, "跟随键盘焦点或文本插入点；与跟随鼠标同时开启时最近活跃者胜出，不修改固定选区。", \
+      "Follows keyboard focus or the caret. With Follow cursor enabled, the most recently active source wins; the fixed region is preserved.") \
     X(TipFloatingLens, "放大窗口靠近鼠标并自动避让屏幕边缘；倍率按当前窗口同比例缩放。穿透时停靠屏幕边缘可唤回操作。", \
       "The lens follows near the cursor and avoids screen edges. Zoom scales its current size proportionally. During click-through, dwell at a screen edge to recover control.") \
     X(TipWheelZoom, "仅在可操作态缩放；穿透态的滚轮直接交给底层应用。可选择直接滚动、Ctrl+滚轮或关闭。", \
       "Zoom applies only while interactive. Click-through forwards the wheel to the app beneath. Choose Direct, Ctrl+wheel, or Off.") \
+    X(TipWheelKeepSize, "适用于所有模式：开启后滚轮只改倍率，保持放大窗口宽高不变；关闭则窗口随倍率调整大小。其它缩放方式沿用原规则。", \
+      "In all modes, enable to keep window dimensions while wheel zoom changes magnification; disable to resize with zoom. Other zoom controls keep their existing behavior.") \
     X(TipEdgeDwell, "穿透时将鼠标停靠放大窗口边缘（浮窗随动时为屏幕边缘），达到设定毫秒数后亮框，点击即可恢复操作。", \
       "During click-through, dwell at the lens edge (screen edge for a floating lens) for the configured milliseconds. Click the highlighted frame to recover control.") \
     X(TipPresetFormat, "修改预设 %d 的倍率，同时更新对应按钮与当前快捷键 %ls 的跳转值。", \
@@ -102,23 +106,35 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(HkToggleFollowCursor, "切换跟随鼠标", "Follow cursor")                             \
     X(HkToggleFreeze, "冻结 / 恢复画面", "Freeze frame")                                 \
     X(HkCopyMagnified, "复制放大画面", "Copy magnified")                                 \
+    X(HkHoldToPeek, "按住临时放大", "Hold to peek")                                     \
     X(PressAKey, "请按新的组合键…", "Press a key…")                                      \
     X(Ok, "确定", "OK")                                                                  \
     X(Cancel, "取消", "Cancel")                                                          \
     X(Unbound, "未设置", "unbound")                                                      \
-    X(HotkeyNeedsModifier, "需要配合 Ctrl / Alt / Shift / Win",                          \
-      "needs Ctrl, Alt, Shift or Win")                                                   \
-    X(HotkeyHint, "点击输入框按新组合键；Esc 取消，Backspace/Del 清空",                   \
-      "Click a field and press a chord; Esc cancels, Backspace/Del clears")              \
+    X(HotkeyHint, "点击输入框按新快捷键；单键会提示冲突风险；Esc 取消，Backspace/Del 清空", \
+      "Click a field and press a hotkey. Single keys warn about conflicts; Esc cancels, Backspace/Delete clears.") \
     /* --- interaction --- */                                                            \
-    X(PassThroughNow, "立即鼠标穿透", "Pass-through now")                                \
+    X(PassThroughNow, "切换鼠标穿透", "Toggle pass-through")                              \
+    X(PassThroughActive, "已穿透", "Active")                                             \
+    X(PassThroughArmed, "已穿透 · 待唤回", "Edge armed")                                 \
+    X(PassThroughInactive, "未穿透", "Off")                                              \
     X(StrictCompat, "严格兼容模式", "Strict compat")                                     \
     X(FollowCursor, "跟随鼠标模式", "Follow cursor")                                     \
+    X(FollowFocus, "跟随键盘焦点", "Follow keyboard focus")                               \
     X(FloatingLens, "浮窗随动", "Floating lens")                                         \
     X(WheelZoomLabel, "滚轮缩放", "Wheel")                                               \
     X(WheelZoomDirect, "直接", "Direct")                                                 \
     X(WheelZoomCtrl, "Ctrl+滚轮", "Ctrl")                                                \
     X(WheelZoomOff, "关闭", "Off")                                                       \
+    X(WheelKeepWindowSize, "滚轮缩放保持窗口大小", "Keep window size on wheel zoom") \
+    X(HotkeySingleKeyTitle, "单键快捷键风险提示", "Single-key hotkey warning") \
+    X(HotkeyDuplicateTitle, "快捷键冲突", "Hotkey conflict") \
+    X(HotkeyDuplicateWarning, "快捷键 %ls 已被「%ls」占用。是否替换为当前功能？（原功能将变为未设置）", \
+      "Shortcut %ls is already assigned to \"%ls\". Replace it? (The previous action will become unbound.)") \
+    X(HotkeyDuplicateCleared, "配置文件包含重复快捷键，已自动清空重复项", \
+      "Duplicate hotkeys in config were cleared") \
+    X(HotkeySingleKeyWarning, "单键快捷键会在全局响应，可能与系统或其它应用冲突。仍要绑定吗？", \
+      "A single-key hotkey works globally and may conflict with Windows or other apps. Bind it anyway?") \
     X(TrayZoomPresets, "倍率预设", "Zoom presets")                                       \
     X(TrayColorFilter, "色彩滤镜", "Colour filter")                                       \
     X(EdgeDwell, "边缘唤回", "Edge dwell")                                               \
@@ -126,6 +142,9 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     /* --- startup --- */                                                                \
     X(LaunchAtStartup, "开机自启", "Launch at startup")                                  \
     X(StartMinimized, "启动时最小化到托盘", "Start minimized to tray")                   \
+    X(CloseToTray, "关闭窗口时最小化到托盘", "Minimize to tray on close")                  \
+    X(TrayMinimizedNotice, "设置窗口已最小化到系统托盘，程序仍在后台运行；单击托盘图标可重新打开。", \
+      "Minimized to the system tray and still running in the background. Click the tray icon to reopen settings.") \
     X(StartInPassThrough, "启动即鼠标穿透", "Start click-through")                       \
     X(StartupRegFailed, "无法更新开机自启设置", "could not update startup setting")      \
     /* --- rendering --- */                                                              \
@@ -185,6 +204,7 @@ enum class Language : std::uint32_t { Chinese = 0, English = 1 };
     X(SettingsRestored, "配置文件无法使用，已恢复默认", "config unusable, defaults restored") \
     X(ConfigUnreadable, "配置文件无法读取，已恢复默认：",                                  \
       "config file unreadable, defaults restored: ")                                      \
+    X(ConfigSaveFailed, "配置保存失败：", "Failed to save config: ")                     \
     X(HotkeyConflict, "部分快捷键已被其他程序占用", "some hotkeys are owned by another app") \
     X(HotkeyTakenOver, "部分快捷键原被其他程序占用，已由本程序接管",                            \
                        "some hotkeys were owned by another app; taken over")              \

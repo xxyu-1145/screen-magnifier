@@ -23,7 +23,7 @@ def reveal_control(hwnd):
     if not hwnd or u.GetWindowLongPtrW(hwnd, -16) & 0x10000000:
         return
     ident = u.GetDlgCtrlID(hwnd)
-    drawer = 1251 if 1100 <= ident <= 1123 else 1250
+    drawer = 1251 if 1100 <= ident <= 1124 else 1250
     toggle = u.GetDlgItem(u.GetParent(hwnd), drawer)
     if toggle:
         u.SendMessageW(toggle, 0x00F5, 0, 0)
@@ -172,7 +172,7 @@ def text_fit_issues(parent):
                             1206 <= ident <= 1208 or 1210 <= ident <= 1217 or
                             1240 <= ident <= 1247)
                 want, ink_h = measure(caption, segments)
-                toggles = {1034, 1201, 1202, 1204, 1205, *range(1220, 1225), *range(1230, 1233)}
+                toggles = {1034, 1201, 1202, 1204, 1205, 1209, 1233, 1234, *range(1220, 1225), *range(1230, 1233)}
                 want += (39 if ident in toggles else 6 if segments else 12)*scale
             # MeasureString includes conservative glyph-side padding; allow one
             # physical pixel for antialiasing rounding, never an omitted glyph.
@@ -184,6 +184,15 @@ def text_fit_issues(parent):
             old = g.SelectObject(dc, font)
             size = w.SIZE()
             g.GetTextExtentPoint32W(dc, caption, len(caption), c.byref(size))
+            if ident == 1235:
+                # Check the longest live states as well as the current Off text
+                # in every language/theme/DPI matrix, without changing the UI.
+                for state_text in ('已穿透 · 待唤回', 'Edge armed', 'Active'):
+                    state_size = w.SIZE()
+                    g.GetTextExtentPoint32W(dc, state_text, len(state_text), c.byref(state_size))
+                    if state_size.cx > width+1 or state_size.cy > height+1:
+                        issues.append(f"state text clipped id={ident} {state_text!r}: "
+                                      f"ink={state_size.cx}x{state_size.cy}, box={width}x{height}")
             g.SelectObject(dc, old)
             u.ReleaseDC(hwnd, dc)
             if size.cx > width+1 or size.cy > height+1:

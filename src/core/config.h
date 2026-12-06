@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include "core/events.h"
@@ -41,6 +42,27 @@ enum class UiTheme { SwissLight = 0, FluentLight = 1, FluentDark = 2, System = 3
 // Returns complete 120-unit notches, keeping high-resolution wheel residue.
 // A rejected gesture clears residue so it cannot leak into a later gesture.
 int wheel_zoom_steps(WheelZoomMode mode, bool ctrl_down, int delta, int& remainder) noexcept;
+bool should_poll_peek_release_async(bool peek_held, bool poll_release,
+                                    std::uint32_t virtual_key) noexcept;
+bool hotkey_needs_conflict_warning(const HotkeyChord& chord) noexcept;
+std::optional<HotkeyAction> find_hotkey_conflict(
+    const std::array<HotkeyChord, kHotkeyCount>& hotkeys, HotkeyAction target,
+    const HotkeyChord& chord) noexcept;
+bool assign_hotkey_with_conflict_resolution(
+    std::array<HotkeyChord, kHotkeyCount>& hotkeys, HotkeyAction target,
+    const HotkeyChord& chord, bool replace_existing) noexcept;
+// Keep the lowest-index owner of each bound chord; return the cleared count.
+std::size_t deduplicate_hotkeys(std::array<HotkeyChord, kHotkeyCount>& hotkeys) noexcept;
+// Track non-peek keys held through the low-level keyboard fallback so auto-repeat
+// WM_KEYDOWN matches RegisterHotKey's MOD_NOREPEAT behavior.
+bool fallback_key_should_fire(std::array<std::uint32_t, kHotkeyCount>& held_vks,
+                              std::size_t& count, std::uint32_t vk) noexcept;
+void fallback_key_released(std::array<std::uint32_t, kHotkeyCount>& held_vks,
+                           std::size_t& count, std::uint32_t vk) noexcept;
+// Pair swallowed mouse-button DOWN events with their matching UP so normal mouse
+// hotkeys do not leak stray UP events (e.g. context menus) to the window below.
+std::uint8_t mouse_button_mask_bit(std::uint32_t vk) noexcept;
+bool consume_swallowed_mouse_up(std::uint8_t& mask, std::uint32_t vk) noexcept;
 
 struct AppConfig {
     // --- selection ---
@@ -80,11 +102,16 @@ struct AppConfig {
     // Lens mode: keep the output window fixed while centring the sampled
     // source on the live cursor without mutating the stored fixed selection.
     bool follow_cursor{false};
+    // Sample the active keyboard focus/caret as an independent tracking source.
+    bool follow_focus{false};
     // Optional Floating Lens sub-mode: when follow_cursor is active, move the
     // output window near the live cursor (flipping away from screen edges) and
     // restore the fixed window position on exit without mutating it.
     bool follow_cursor_floating{false};
     WheelZoomMode overlay_wheel_zoom{WheelZoomMode::Direct};
+    // Keep the output viewport dimensions unchanged when the wheel changes
+    // magnification. Other zoom controls retain their existing resize policy.
+    bool wheel_zoom_keep_window_size{false};
 
     // Edge-dwell recovery: park the cursor this close to the magnifier border
     // for this long and the window becomes operable again (requirement 7).
@@ -97,6 +124,8 @@ struct AppConfig {
     bool launch_at_startup{false};
     // Skip showing the settings window on startup; the tray icon stays ready.
     bool start_minimized_to_tray{false};
+    // Closing settings normally leaves the application available in the tray.
+    bool close_to_tray{true};
 
     // --- input ---
     // Strict compatibility mode drops the low-level keyboard fallback and
@@ -161,7 +190,11 @@ std::string describe_virtual_key(std::uint32_t vk);
 
 class ConfigStore {
 public:
-    ConfigStore();
+    // Optional native atomic replacement; paths are UTF-8. The portable
+    // fallback also never deletes the existing target before replacement.
+    using FileReplacer = bool (*)(const std::string& temporary, const std::string& target,
+                                  std::string& error);
+    explicit ConfigStore(FileReplacer replace_file = nullptr);
     ~ConfigStore();
 
     ConfigStore(const ConfigStore&) = delete;
@@ -181,6 +214,9 @@ public:
     void flush();
 
     const std::string& last_error() const noexcept { return last_error_; }
+    // Latest completed background write, available without draining/joining.
+    // A successful write clears a previous failure. Safe during save_async().
+    std::string last_write_error() const;
 
 private:
     struct Impl;

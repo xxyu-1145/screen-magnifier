@@ -27,10 +27,13 @@ public:
         std::function<void()> on_toggle_freeze;
         std::function<void()> on_copy_magnified;
         std::function<void(bool)> on_follow_cursor_changed;
+        std::function<void(bool)> on_follow_focus_changed;
         std::function<void(bool)> on_follow_cursor_floating_changed;
         std::function<void(WheelZoomMode)> on_wheel_zoom_changed;
+        std::function<void(bool)> on_wheel_zoom_keep_size_changed;
         std::function<void(bool)> on_launch_at_startup_changed;
         std::function<void(bool)> on_start_minimized_changed;
+        std::function<void(bool)> on_close_to_tray_changed;
         std::function<void(bool)> on_start_in_pass_through_changed;
         std::function<void(SelectionShape)> on_shape_changed;
         std::function<void(Px)> on_corner_radius_changed;
@@ -97,9 +100,8 @@ public:
     // Re-applies every localised string after the language changes.
     void retranslate();
 
-    // Chord capture. The hotkey edit boxes own the keyboard while a capture is
-    // pending, so these are driven from their window subclass rather than from
-    // the parent's message loop.
+    // Chord fields own keyboard capture; queued mouse buttons are routed across
+    // the whole settings subtree before dispatch, including the visual padding.
     void begin_chord_capture(HWND edit);
     void cancel_chord_capture();
     void handle_chord_key(UINT virtual_key);
@@ -108,7 +110,10 @@ public:
     // bindable; the left button is how the field is clicked into, so binding it
     // would make the arming gesture start the capture instead of ending it.
     void handle_chord_mouse_button(UINT message, WPARAM wparam);
+    // Route queued mouse capture across the entire settings HWND subtree.
+    bool handle_capture_message(const MSG& msg);
     bool capturing_chord() const noexcept { return chord_capture_index_ >= 0; }
+    bool chord_warning_active() const noexcept { return chord_warning_active_; }
     // True when `edit` is the field a capture is currently armed on. Used by the
     // field's own subclass so losing focus to a *different* field cannot disarm
     // the one being entered.
@@ -131,7 +136,8 @@ private:
     LRESULT wnd_proc(HWND, UINT, WPARAM, LPARAM);
 
     void build_controls();
-    void layout_controls(int client_w, int client_h, bool resize_window);
+    void layout_controls(int client_w, int client_h, bool resize_window,
+                         bool immediate_paint = true);
     void apply_font();
     void refresh_hotkey_labels();
     void refresh_factor_label();
@@ -142,6 +148,7 @@ private:
     void refresh_preset_labels();
     void refresh_filter_labels();
     void refresh_drawer_labels();
+    void refresh_pass_through_state();
     void apply_theme();
     void refresh_tooltips();
     std::wstring tooltip_text(HWND control) const;
@@ -168,6 +175,7 @@ private:
 
     AppConfig cfg_{};
     int chord_capture_index_{-1};
+    bool chord_warning_active_{false};
     bool sized_once_{false};
 };
 

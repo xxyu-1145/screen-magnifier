@@ -48,6 +48,7 @@ enum class HotkeyAction : std::uint32_t {
     // indices for all existing harnesses and WM_HOTKEY identifiers.
     ToggleFreeze,          // 22: freeze / unfreeze the magnified frame
     CopyMagnified,         // 23: copy the magnified view to clipboard (CF_DIB)
+    HoldToPeek,            // 24: press and hold for a temporary magnifier
     Count,
 };
 
@@ -99,6 +100,15 @@ struct StateChanged {
 
 struct HotkeyPressed {
     std::uint32_t id;  // HotkeyAction
+};
+
+struct HotkeyReleased {
+    std::uint32_t id;  // HotkeyAction
+};
+
+struct FocusSampled {
+    PointPx target_px;
+    bool is_caret{false};
 };
 
 // A full immutable render state. Published by the control layer whenever the
@@ -153,6 +163,8 @@ struct QuitRequested {};
 using Payload = std::variant<SelectionChanged,
                              StateChanged,
                              HotkeyPressed,
+                             HotkeyReleased,
+                             FocusSampled,
                              SnapshotChanged,
                              CaptureLost,
                              CaptureRecovered,

@@ -37,9 +37,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "build" / "magnifier.exe"
 CONFIG = Path(os.environ.get("APPDATA", "")) / "Magnifier" / "config.json"
-OUT = ROOT / "build" / "multimonitor"
+OUT = Path(os.environ.get("MAG_VALIDATION_DIR", ROOT / "build")) / "multimonitor"
 
 u = ctypes.WinDLL("user32", use_last_error=True)
+u.SendMessageTimeoutW.argtypes = [
+    wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_void_p, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)
+]
+u.SendMessageTimeoutW.restype = ctypes.c_ssize_t
 k = ctypes.WinDLL("kernel32")
 gdi = ctypes.WinDLL("gdi32")
 shcore = ctypes.WinDLL("shcore")
@@ -50,8 +54,11 @@ BM_CLICK = 0x00F5
 PICK_ID = 1300
 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE = 0x0201, 0x0202, 0x0200
 WM_HOTKEY = 0x0312
+WM_GETTEXT = 0x000D
+SMTO_ABORTIFHUNG = 0x0002
 MK_LBUTTON = 0x0001
 BASE = 0x4000
+STATUS_ID = 1400
 
 TOGGLE_MAGNIFIER = 0
 ZOOM_IN = 3
@@ -257,8 +264,34 @@ def find_child(pid: int, parent_cls: str, ctrl_id: int):
     return found[0] if found else None
 
 
+def read_status_text(pid: int) -> str:
+    hwnd = find_child(pid, "MagControlWindow", STATUS_ID)
+    if not hwnd:
+        return ""
+    buf = ctypes.create_unicode_buffer(4096)
+    copied = ctypes.c_size_t()
+    if not u.SendMessageTimeoutW(
+        hwnd, WM_GETTEXT, len(buf), ctypes.cast(buf, ctypes.c_void_p), SMTO_ABORTIFHUNG, 1000, ctypes.byref(copied)
+    ):
+        return ""
+    return buf.value
+
+
+def expected_filter_for_app(app: subprocess.Popen) -> tuple[str | None, str]:
+    if "--bicubic" not in sys.argv:
+        return "Point", ""
+    status = read_status_text(app.pid)
+    marker = "active_filter="
+    if marker not in status:
+        return None, status
+    value = status.split(marker, 1)[1].split(" ", 1)[0].split("]", 1)[0]
+    return ({"2": "Bilinear", "3": "Bicubic"}.get(value), status)
+
+
 def launch(timeout: float = 20.0) -> subprocess.Popen:
-    p = subprocess.Popen([str(EXE)], cwd=str(ROOT))
+    env = os.environ.copy()
+    env["MAG_DIAG"] = "1"
+    p = subprocess.Popen([str(EXE)], cwd=str(ROOT), env=env)
     deadline = time.time() + timeout
     while time.time() < deadline:
         time.sleep(0.25)
@@ -628,10 +661,21 @@ def check_p0_3_secondary_pixel(primary: dict, secondary: dict) -> bool:
         if not ov:
             print("  FAIL: magnifier window not visible")
             return False
+        effective_filter, status = expected_filter_for_app(app)
+        if effective_filter is None:
+            print(f"  FAIL: Bicubic diagnostic state unavailable: {status!r}")
+            return False
+        if "--bicubic" in sys.argv:
+            print(f"  requested=Bicubic, effective={effective_filter}")
         wrect = ov[0][2]
         shot = ImageGrab.grab(all_screens=True).convert("RGB")
         source = crop_virtual(shot, (src_x, src_y, src_x + src_w, src_y + src_h))
-        expected = source.resize((src_w * factor, src_h * factor), (Image.Resampling.BICUBIC if "--bicubic" in sys.argv else Image.Resampling.NEAREST))
+        resampling = (
+            Image.Resampling.BICUBIC if effective_filter == "Bicubic" else
+            Image.Resampling.BILINEAR if effective_filter == "Bilinear" else
+            Image.Resampling.NEAREST
+        )
+        expected = source.resize((src_w * factor, src_h * factor), resampling)
         actual = crop_virtual(shot, wrect)
         OUT.mkdir(parents=True, exist_ok=True)
         source.save(OUT / "sec_source.png")
@@ -703,10 +747,21 @@ def check_p0_3_cross_monitor_seam(primary: dict, mons: list[dict]) -> bool:
         if not ov:
             print("  FAIL: magnifier window not visible")
             return False
+        effective_filter, status = expected_filter_for_app(app)
+        if effective_filter is None:
+            print(f"  FAIL: Bicubic diagnostic state unavailable: {status!r}")
+            return False
+        if "--bicubic" in sys.argv:
+            print(f"  requested=Bicubic, effective={effective_filter}")
         wrect = ov[0][2]
         shot = ImageGrab.grab(all_screens=True).convert("RGB")
         source = crop_virtual(shot, sel)
-        expected = source.resize((out_w, out_h), (Image.Resampling.BICUBIC if "--bicubic" in sys.argv else Image.Resampling.NEAREST))
+        resampling = (
+            Image.Resampling.BICUBIC if effective_filter == "Bicubic" else
+            Image.Resampling.BILINEAR if effective_filter == "Bilinear" else
+            Image.Resampling.NEAREST
+        )
+        expected = source.resize((out_w, out_h), resampling)
         actual = crop_virtual(shot, wrect)
         OUT.mkdir(parents=True, exist_ok=True)
         source.save(OUT / "seam_source.png")

@@ -3,6 +3,7 @@
 #include "core/config.h"
 
 #include <condition_variable>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -792,12 +793,34 @@ std::string numbers_to_json(const Px* values, std::size_t count) {
 
 constexpr std::size_t kMaxConfigBytes = 16u * 1024u * 1024u;
 
-void write_config_file(const std::string& path, const AppConfig& cfg, std::string& error) {
+std::string path_utf8(const std::filesystem::path& path) {
+    const auto text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
+std::filesystem::path path_from_utf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+std::string file_error(const char* operation, const std::filesystem::path& path,
+                       std::error_code ec) {
+    return std::string(operation) + " '" + path_utf8(path) + "' (error " +
+           std::to_string(ec.value()) + "): " + ec.message();
+}
+
+void write_config_file(const std::string& path, const AppConfig& cfg, std::string& error,
+                       ConfigStore::FileReplacer replace_file) {
     error.clear();
-    const std::filesystem::path target(path);
+    const std::filesystem::path target = path_from_utf8(path);
     std::error_code ec;
     const std::filesystem::path dir = target.parent_path();
-    if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+    if (!dir.empty()) {
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            error = file_error("cannot create config directory", dir, ec);
+            return;
+        }
+    }
 
     std::filesystem::path temporary = target;
     temporary += ".tmp";
@@ -806,26 +829,32 @@ void write_config_file(const std::string& path, const AppConfig& cfg, std::strin
     {
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
         if (!stream) {
-            error = "cannot open " + temporary.string() + " for writing";
+            error = file_error("cannot open for writing", temporary,
+                               std::error_code(errno, std::generic_category()));
             return;
         }
         stream.write(text.data(), static_cast<std::streamsize>(text.size()));
         stream.flush();
         if (!stream.good()) {
-            error = "short write to " + temporary.string();
+            error = file_error("short write to", temporary,
+                               std::make_error_code(std::io_errc::stream));
+            return;
+        }
+        stream.close();
+        if (stream.fail()) {
+            error = file_error("cannot close", temporary,
+                               std::make_error_code(std::io_errc::stream));
             return;
         }
     }
 
-    std::filesystem::rename(temporary, target, ec);
-    if (ec) {
-        // Some volumes refuse a replace-through rename; retry once without the
-        // stale target so a save is never silently dropped.
-        std::error_code ignored;
-        std::filesystem::remove(target, ignored);
-        ec.clear();
+    if (replace_file) {
+        if (!replace_file(path_utf8(temporary), path, error) && error.empty())
+            error = "cannot replace '" + path + "'";
+    } else {
+        // Refusing a replacement is safer than deleting the last good config.
         std::filesystem::rename(temporary, target, ec);
-        if (ec) error = "cannot replace " + path;
+        if (ec) error = file_error("cannot replace", target, ec);
     }
 }
 
@@ -844,6 +873,16 @@ int wheel_zoom_steps(WheelZoomMode mode, bool ctrl, int delta, int& remainder) n
     const int steps = static_cast<int>(total / 120);
     remainder = static_cast<int>(total % 120);
     return steps;
+}
+
+bool should_poll_peek_release_async(bool peek_held, bool poll_release,
+                                    std::uint32_t virtual_key) noexcept {
+    return peek_held && poll_release && virtual_key != 0;
+}
+
+bool hotkey_needs_conflict_warning(const HotkeyChord& chord) noexcept {
+    return chord_is_bound(chord) && chord.modifiers == 0 &&
+           !is_mouse_button_vk(chord.virtual_key);
 }
 
 AppConfig AppConfig::defaults() noexcept {
@@ -899,7 +938,91 @@ constexpr RectPx sanitize_rect_edges(const RectPx& r, const RectPx& desktop) noe
     return out;
 }
 
+std::optional<HotkeyAction> find_hotkey_conflict(
+    const std::array<HotkeyChord, kHotkeyCount>& hotkeys, HotkeyAction target,
+    const HotkeyChord& chord) noexcept {
+    if (!chord_is_bound(chord)) return std::nullopt;
+    for (std::size_t i = 0; i < hotkeys.size(); ++i) {
+        if (i != static_cast<std::size_t>(target) && hotkeys[i] == chord)
+            return static_cast<HotkeyAction>(i);
+    }
+    return std::nullopt;
+}
+
+bool assign_hotkey_with_conflict_resolution(
+    std::array<HotkeyChord, kHotkeyCount>& hotkeys, HotkeyAction target,
+    const HotkeyChord& chord, bool replace_existing) noexcept {
+    const auto index = static_cast<std::size_t>(target);
+    if (index >= hotkeys.size()) return false;
+    if (!chord_is_bound(chord)) {
+        hotkeys[index] = HotkeyChord{};
+        return true;
+    }
+    if (!replace_existing && find_hotkey_conflict(hotkeys, target, chord)) return false;
+    for (std::size_t i = 0; i < hotkeys.size(); ++i) {
+        if (i != index && hotkeys[i] == chord) hotkeys[i] = HotkeyChord{};
+    }
+    hotkeys[index] = chord;
+    return true;
+}
+
+std::size_t deduplicate_hotkeys(std::array<HotkeyChord, kHotkeyCount>& hotkeys) noexcept {
+    std::size_t cleared = 0;
+    for (std::size_t i = 0; i < hotkeys.size(); ++i) {
+        if (!chord_is_bound(hotkeys[i])) continue;
+        for (std::size_t j = 0; j < i; ++j) {
+            if (hotkeys[j] == hotkeys[i]) {
+                hotkeys[i] = HotkeyChord{};
+                ++cleared;
+                break;
+            }
+        }
+    }
+    return cleared;
+}
+
+bool fallback_key_should_fire(std::array<std::uint32_t, kHotkeyCount>& held_vks,
+                              std::size_t& count, std::uint32_t vk) noexcept {
+    if (vk == 0) return false;
+    for (std::size_t i = 0; i < count && i < held_vks.size(); ++i) {
+        if (held_vks[i] == vk) return false;
+    }
+    if (count < held_vks.size()) held_vks[count++] = vk;
+    return true;
+}
+
+void fallback_key_released(std::array<std::uint32_t, kHotkeyCount>& held_vks,
+                           std::size_t& count, std::uint32_t vk) noexcept {
+    for (std::size_t i = 0; i < count && i < held_vks.size(); ++i) {
+        if (held_vks[i] == vk) {
+            held_vks[i] = held_vks[count - 1];
+            held_vks[count - 1] = 0;
+            --count;
+            return;
+        }
+    }
+}
+
+std::uint8_t mouse_button_mask_bit(std::uint32_t vk) noexcept {
+    switch (vk) {
+        case 0x01u: return 1u << 0;  // VK_LBUTTON
+        case 0x02u: return 1u << 1;  // VK_RBUTTON
+        case 0x04u: return 1u << 2;  // VK_MBUTTON
+        case 0x05u: return 1u << 3;  // VK_XBUTTON1
+        case 0x06u: return 1u << 4;  // VK_XBUTTON2
+        default: return 0u;
+    }
+}
+
+bool consume_swallowed_mouse_up(std::uint8_t& mask, std::uint32_t vk) noexcept {
+    const std::uint8_t bit = mouse_button_mask_bit(vk);
+    if (bit == 0u || (mask & bit) == 0u) return false;
+    mask = static_cast<std::uint8_t>(mask & ~bit);
+    return true;
+}
+
 bool validate(AppConfig& cfg, const RectPx& virtual_desktop_px) noexcept {
+    deduplicate_hotkeys(cfg.hotkeys);
     if (static_cast<unsigned>(cfg.ui_theme) > static_cast<unsigned>(UiTheme::System))
         cfg.ui_theme = UiTheme::SwissLight;
     if (cfg.overlay_wheel_zoom != WheelZoomMode::Direct &&
@@ -1027,14 +1150,17 @@ std::string to_json(const AppConfig& cfg) {
 
     put_bool(out, "start_in_pass_through", cfg.start_in_pass_through);
     put_bool(out, "follow_cursor", cfg.follow_cursor);
+    put_bool(out, "follow_focus", cfg.follow_focus);
     put_bool(out, "follow_cursor_floating", cfg.follow_cursor_floating);
     put_text(out, "overlay_wheel_zoom", cfg.overlay_wheel_zoom == WheelZoomMode::CtrlOnly ? "ctrl" :
         (cfg.overlay_wheel_zoom == WheelZoomMode::Disabled ? "off" : "direct"));
+    put_bool(out, "wheel_zoom_keep_window_size", cfg.wheel_zoom_keep_window_size);
     put_bool(out, "edge_dwell_enabled", cfg.edge_dwell_enabled);
     put_num(out, "edge_dwell_band_px", cfg.edge_dwell_band_px);
     put_num(out, "edge_dwell_ms", cfg.edge_dwell_ms);
     put_bool(out, "launch_at_startup", cfg.launch_at_startup);
     put_bool(out, "start_minimized_to_tray", cfg.start_minimized_to_tray);
+    put_bool(out, "close_to_tray", cfg.close_to_tray);
 
     put_bool(out, "strict_compat_mode", cfg.strict_compat_mode);
     put_text(out, "scale_filter", filter_name(cfg.scale_filter));
@@ -1157,17 +1283,21 @@ bool from_json(const std::string& text, AppConfig& cfg) noexcept {
 
         read_bool_field(root.find("start_in_pass_through"), cfg.start_in_pass_through);
         read_bool_field(root.find("follow_cursor"), cfg.follow_cursor);
+        read_bool_field(root.find("follow_focus"), cfg.follow_focus);
         read_bool_field(root.find("follow_cursor_floating"), cfg.follow_cursor_floating);
         if (const auto* v = root.find("overlay_wheel_zoom"); v && v->kind == JsonValue::Kind::String) {
             if (v->text == "direct") cfg.overlay_wheel_zoom = WheelZoomMode::Direct;
             else if (v->text == "ctrl") cfg.overlay_wheel_zoom = WheelZoomMode::CtrlOnly;
             else if (v->text == "off") cfg.overlay_wheel_zoom = WheelZoomMode::Disabled;
         }
+        read_bool_field(root.find("wheel_zoom_keep_window_size"),
+                        cfg.wheel_zoom_keep_window_size);
         read_bool_field(root.find("edge_dwell_enabled"), cfg.edge_dwell_enabled);
         read_px_field(root.find("edge_dwell_band_px"), cfg.edge_dwell_band_px);
         read_int_field(root.find("edge_dwell_ms"), cfg.edge_dwell_ms);
         read_bool_field(root.find("launch_at_startup"), cfg.launch_at_startup);
         read_bool_field(root.find("start_minimized_to_tray"), cfg.start_minimized_to_tray);
+        read_bool_field(root.find("close_to_tray"), cfg.close_to_tray);
 
         read_bool_field(root.find("strict_compat_mode"), cfg.strict_compat_mode);
         if (const JsonValue* value = root.find("scale_filter"); value != nullptr) {
@@ -1317,6 +1447,7 @@ struct ConfigStore::Impl {
     std::thread worker;
     std::string path;
     std::string write_error;
+    FileReplacer replace_file{nullptr};
     AppConfig pending{};
     bool has_path{false};
     bool has_pending{false};
@@ -1335,14 +1466,20 @@ void ConfigStore::Impl::run() {
         lock.unlock();
 
         std::string error;
-        write_config_file(target, snapshot, error);
+        try {
+            write_config_file(target, snapshot, error, replace_file);
+        } catch (const std::exception& ex) {
+            error = "cannot write config '" + target + "': " + ex.what();
+        }
 
         lock.lock();
         write_error = error;
     }
 }
 
-ConfigStore::ConfigStore() : impl_(new Impl()) {}
+ConfigStore::ConfigStore(FileReplacer replace_file) : impl_(new Impl()) {
+    impl_->replace_file = replace_file;
+}
 
 ConfigStore::~ConfigStore() {
     flush();
@@ -1352,6 +1489,16 @@ ConfigStore::~ConfigStore() {
 
 std::string ConfigStore::default_path() {
     std::filesystem::path base;
+#ifdef _WIN32
+    // Read the native environment without a lossy ANSI-codepage round trip.
+    if (const wchar_t* appdata = ::_wgetenv(L"APPDATA"); appdata && *appdata) {
+        base = appdata;
+    } else if (const wchar_t* profile = ::_wgetenv(L"USERPROFILE"); profile && *profile) {
+        base = std::filesystem::path(profile) / "AppData" / "Roaming";
+    } else {
+        base = std::filesystem::path(".");
+    }
+#else
     if (const char* appdata = std::getenv("APPDATA"); appdata != nullptr && *appdata != '\0') {
         base = appdata;
     } else if (const char* profile = std::getenv("USERPROFILE");
@@ -1360,11 +1507,12 @@ std::string ConfigStore::default_path() {
     } else {
         base = std::filesystem::path(".");
     }
+#endif
 
     const std::filesystem::path directory = base / "Magnifier";
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
-    return (directory / "config.json").string();
+    return path_utf8(directory / "config.json");
 }
 
 bool ConfigStore::load_now(const std::string& path, AppConfig& out, const AppConfig& fallback) {
@@ -1375,14 +1523,15 @@ bool ConfigStore::load_now(const std::string& path, AppConfig& out, const AppCon
     }
 
     std::error_code ec;
-    const bool present = std::filesystem::exists(path, ec);
+    const auto target = path_from_utf8(path);
+    const bool present = std::filesystem::exists(target, ec);
     if (!present || ec) {
         out = fallback;  // a first run has no file yet, which is not an error
         last_error_.clear();
         return true;
     }
 
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(target, std::ios::binary);
     if (!stream) {
         out = fallback;
         last_error_ = "cannot open config file: " + path;
@@ -1424,6 +1573,7 @@ void ConfigStore::save_async(const AppConfig& cfg) {
         } catch (...) {
             impl_->has_pending = false;
             last_error_ = "cannot start the config writer thread";
+            impl_->write_error = last_error_;
             return;
         }
     }
@@ -1443,6 +1593,11 @@ void ConfigStore::flush() {
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (!impl_->write_error.empty()) last_error_ = impl_->write_error;
+}
+
+std::string ConfigStore::last_write_error() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->write_error;
 }
 
 }  // namespace mag

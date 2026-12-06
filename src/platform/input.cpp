@@ -76,11 +76,11 @@ std::uint64_t qpc_now() noexcept {
     return static_cast<std::uint64_t>(counter.QuadPart);
 }
 
-void publish_payload(BoundedEventBus& bus, Payload payload) noexcept {
+bool publish_payload(BoundedEventBus& bus, Payload payload) noexcept {
     AppEvent event = AppEvent::make(std::move(payload));
     event.timestamp_qpc = qpc_now();
     event.source_thread = static_cast<std::uint32_t>(GetCurrentThreadId());
-    bus.publish(event);
+    return bus.publish(event);
 }
 
 // Exact modifier match, the same rule RegisterHotKey applies: a chord bound to
@@ -136,6 +136,15 @@ InputThread::~InputThread() {
 
 bool InputThread::start(const std::array<HotkeyChord, kHotkeyCount>& chords, bool strict_compat) {
     if (running_.load()) return false;
+    key_event_count_.store(0, std::memory_order_relaxed);
+    peek_press_count_.store(0, std::memory_order_relaxed);
+    peek_poll_release_count_.store(0, std::memory_order_relaxed);
+    peek_input_release_count_.store(0, std::memory_order_relaxed);
+    pending_peek_release_.store(false, std::memory_order_release);
+    peek_vk_.store(0, std::memory_order_release);
+    ll_held_vks_ = {};
+    ll_held_vk_count_ = 0;
+    swallowed_mouse_mask_ = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         chords_ = chords;
@@ -186,6 +195,10 @@ void InputThread::stop() {
     if (ll_hook_ != nullptr) {
         UnhookWindowsHookEx(ll_hook_);
         ll_hook_ = nullptr;
+    }
+    if (ll_mouse_hook_ != nullptr) {
+        UnhookWindowsHookEx(ll_mouse_hook_);
+        ll_mouse_hook_ = nullptr;
     }
     thread_id_ = 0;
 }
@@ -308,11 +321,27 @@ void InputThread::register_all(const std::array<HotkeyChord, kHotkeyCount>& chor
     std::array<HotkeyChord, kHotkeyCount> fallback{};
     std::array<HotkeyAction, kHotkeyCount> fallback_actions{};
     std::size_t fallback_count = 0;
+    std::array<HotkeyChord, kHotkeyCount> seen{};
+    std::size_t seen_count = 0;
+    std::uint32_t next_peek_vk = 0;
 
     for (std::size_t i = 0; i < kHotkeyCount; ++i) {
         const HotkeyChord chord = chords[i];
         if (!chord_is_bound(chord)) continue;
         const auto action = static_cast<HotkeyAction>(i);
+
+        bool duplicate = false;
+        for (std::size_t j = 0; j < seen_count; ++j) {
+            if (seen[j] == chord) { duplicate = true; break; }
+        }
+        if (duplicate) {
+            report += describe_chord(chord);
+            report += " (";
+            report += hotkey_action_name(action);
+            report += ") duplicate chord within app, skipped\n";
+            continue;
+        }
+        seen[seen_count++] = chord;
 
         // A mouse button never goes to RegisterHotKey, and not because it would
         // refuse: it *accepts* a mouse virtual key and reports success, and the
@@ -334,9 +363,29 @@ void InputThread::register_all(const std::array<HotkeyChord, kHotkeyCount>& chor
             report += ") refused: the left button cannot be bound\n";
             continue;
         }
+        const bool force_peek_hook = action == HotkeyAction::HoldToPeek && !g_strict_compat;
+        if (force_peek_hook) {
+            // The low-level hook tracks the press/release pair. Reserve the
+            // keyboard chord as a normal hotkey when Windows permits it, so
+            // returning from the hook without swallowing still keeps the key
+            // away from the foreground app and updates GetAsyncKeyState.
+            const bool registered_for_delivery =
+                !mouse && RegisterHotKey(nullptr, hotkey_id_for(i),
+                                         chord.modifiers | MOD_NOREPEAT, chord.virtual_key) != FALSE;
+            if (registered_for_delivery) accepted.push_back(action);
+            if (fallback_count < fallback.size()) {
+                fallback[fallback_count] = chord;
+                fallback_actions[fallback_count] = action;
+                ++fallback_count;
+            }
+            next_peek_vk = chord.virtual_key;
+            out_conflicts.push_back(action);
+            continue;
+        }
         if (!mouse && RegisterHotKey(nullptr, hotkey_id_for(i), chord.modifiers | MOD_NOREPEAT,
                                      chord.virtual_key) != FALSE) {
             accepted.push_back(action);
+            if (action == HotkeyAction::HoldToPeek) next_peek_vk = chord.virtual_key;
             continue;
         }
         const DWORD error = mouse ? 0u : GetLastError();
@@ -368,6 +417,13 @@ void InputThread::register_all(const std::array<HotkeyChord, kHotkeyCount>& chor
     g_ll_chords = fallback;
     g_ll_actions = fallback_actions;
     g_ll_chord_count = fallback_count;
+    for (std::size_t i = 0; i < fallback_count; ++i) {
+        if (fallback_actions[i] == HotkeyAction::HoldToPeek) {
+            next_peek_vk = fallback[i].virtual_key;
+            break;
+        }
+    }
+    peek_vk_.store(next_peek_vk, std::memory_order_release);
 
     std::lock_guard<std::mutex> lock(mutex_);
     registered_ = std::move(accepted);
@@ -375,11 +431,26 @@ void InputThread::register_all(const std::array<HotkeyChord, kHotkeyCount>& chor
 }
 
 void InputThread::unregister_all() {
+    clear_peek_held();
+    ll_held_vk_count_ = 0;
+    swallowed_mouse_mask_ = 0;
     for (std::size_t i = 0; i < kHotkeyCount; ++i) {
         UnregisterHotKey(nullptr, hotkey_id_for(i));
     }
     std::lock_guard<std::mutex> lock(mutex_);
     registered_.clear();
+}
+
+void InputThread::clear_peek_held() noexcept {
+    peek_poll_release_ = false;
+    if (!peek_held_.exchange(false, std::memory_order_acq_rel)) {
+        update_poll_timer();
+        return;
+    }
+    const bool delivered =
+        publish_payload(bus_, HotkeyReleased{static_cast<std::uint32_t>(HotkeyAction::HoldToPeek)});
+    pending_peek_release_.store(!delivered, std::memory_order_release);
+    update_poll_timer();
 }
 
 bool InputThread::apply_low_level(bool enabled) {
@@ -412,6 +483,8 @@ bool InputThread::apply_low_level(bool enabled) {
         return ready;
     }
     ll_enabled_.store(false);
+    ll_held_vk_count_ = 0;
+    swallowed_mouse_mask_ = 0;
     if (ll_hook_ != nullptr) {
         UnhookWindowsHookEx(ll_hook_);
         ll_hook_ = nullptr;
@@ -458,7 +531,17 @@ void InputThread::thread_main() {
                 const int base = kHotkeyBaseId;
                 if (id >= base && id < base + static_cast<int>(kHotkeyCount)) {
                     const auto action = static_cast<HotkeyAction>(id - base);
-                    publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(action)});
+                    if (action == HotkeyAction::HoldToPeek) {
+                        if (!peek_held_) {
+                            peek_press_count_.fetch_add(1, std::memory_order_relaxed);
+                            peek_poll_release_ = true;
+                            peek_held_ = true;
+                            update_poll_timer();
+                            publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(action)});
+                        }
+                    } else {
+                        publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(action)});
+                    }
                 }
                 break;
             }
@@ -571,7 +654,10 @@ void InputThread::thread_main() {
 }
 
 void InputThread::update_poll_timer() {
-    const UINT want_ms = follow_enabled_ ? kFollowPollMs : (edge_enabled_ ? kEdgePollMs : 0u);
+    const bool need_fast_poll =
+        (peek_held_ && peek_poll_release_) ||
+        pending_peek_release_.load(std::memory_order_acquire) || follow_enabled_;
+    const UINT want_ms = need_fast_poll ? kFollowPollMs : (edge_enabled_ ? kEdgePollMs : 0u);
     if (want_ms == poll_interval_ms_) return;
     if (g_edge_timer != 0) {
         KillTimer(nullptr, g_edge_timer);
@@ -643,7 +729,21 @@ void InputThread::apply_cursor_poll_requests() {
 
 void InputThread::poll_cursor() {
     apply_cursor_poll_requests();
-    if (!edge_enabled_ && !follow_enabled_) return;
+    if (pending_peek_release_.load(std::memory_order_acquire)) {
+        if (publish_payload(bus_,
+                            HotkeyReleased{static_cast<std::uint32_t>(HotkeyAction::HoldToPeek)})) {
+            pending_peek_release_.store(false, std::memory_order_release);
+            update_poll_timer();
+        }
+    }
+    if (!edge_enabled_ && !follow_enabled_ && !peek_held_) return;
+
+    const std::uint32_t active_peek_vk = peek_vk_.load(std::memory_order_acquire);
+    if (should_poll_peek_release_async(peek_held_, peek_poll_release_, active_peek_vk) &&
+        (GetAsyncKeyState(static_cast<int>(active_peek_vk)) & 0x8000) == 0) {
+        peek_poll_release_count_.fetch_add(1, std::memory_order_relaxed);
+        clear_peek_held();
+    }
 
     POINT raw{};
     if (GetCursorPos(&raw) == FALSE) return;
@@ -705,13 +805,41 @@ LRESULT CALLBACK InputThread::ll_keyboard_proc(int code, WPARAM wparam, LPARAM l
     if (code == HC_ACTION && self != nullptr &&
         self->ll_enabled_.load(std::memory_order_relaxed)) {
         const DWORD event = static_cast<DWORD>(wparam);
+        self->key_event_count_.fetch_add(1, std::memory_order_relaxed);
         if (event == WM_KEYDOWN || event == WM_SYSKEYDOWN) {
             const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
             if (const std::optional<HotkeyAction> action = match_fallback_chord(info->vkCode)) {
-                publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                if (*action == HotkeyAction::HoldToPeek) {
+                    if (!self->peek_held_) {
+                        self->peek_press_count_.fetch_add(1, std::memory_order_relaxed);
+                        self->peek_poll_release_ = true;
+                        self->peek_held_ = true;
+                        self->update_poll_timer();
+                        publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                    }
+                    // Keep the key state visible to GetAsyncKeyState. When the
+                    // chord was reserved above, RegisterHotKey consumes it
+                    // after this callback; on a conflict, pass-through avoids
+                    // a stuck hold if the OS key-up state is unavailable.
+                    return CallNextHookEx(nullptr, code, wparam, lparam);
+                } else {
+                    if (fallback_key_should_fire(self->ll_held_vks_, self->ll_held_vk_count_,
+                                                 info->vkCode)) {
+                        publish_payload(self->bus_,
+                                        HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                    }
+                }
                 // A nonzero return is what swallows the keystroke: the system
                 // stops the chain and no window receives it.
                 return 1;
+            }
+        } else if (event == WM_KEYUP || event == WM_SYSKEYUP) {
+            const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
+            fallback_key_released(self->ll_held_vks_, self->ll_held_vk_count_, info->vkCode);
+            if (self->peek_held_ &&
+                self->peek_vk_.load(std::memory_order_acquire) == info->vkCode) {
+                self->peek_input_release_count_.fetch_add(1, std::memory_order_relaxed);
+                self->clear_peek_held();
             }
         }
     }
@@ -729,7 +857,9 @@ LRESULT CALLBACK InputThread::ll_mouse_proc(int code, WPARAM wparam, LPARAM lpar
             case WM_MBUTTONDOWN: vk = VK_MBUTTON; break;
             case WM_XBUTTONDOWN: {
                 const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-                vk = (HIWORD(info->mouseData) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
+                const WORD button = HIWORD(info->mouseData);
+                if (button == XBUTTON1) vk = VK_XBUTTON1;
+                else if (button == XBUTTON2) vk = VK_XBUTTON2;
                 break;
             }
             default:
@@ -739,11 +869,44 @@ LRESULT CALLBACK InputThread::ll_mouse_proc(int code, WPARAM wparam, LPARAM lpar
         }
         if (vk != 0) {
             if (const std::optional<HotkeyAction> action = match_fallback_chord(vk)) {
-                publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                if (*action == HotkeyAction::HoldToPeek) {
+                    if (!self->peek_held_) {
+                        self->peek_press_count_.fetch_add(1, std::memory_order_relaxed);
+                        self->peek_poll_release_ = false;
+                        self->peek_held_ = true;
+                        self->update_poll_timer();
+                        publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                    }
+                } else {
+                    self->swallowed_mouse_mask_ =
+                        static_cast<std::uint8_t>(self->swallowed_mouse_mask_ |
+                                                  mouse_button_mask_bit(vk));
+                    publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                }
                 // Swallowed, the same rule the keyboard path follows: a chord
                 // the program services does not also reach the window under the
                 // cursor. Binding the middle button therefore stops middle-drag
                 // everywhere, which is what binding it asked for.
+                return 1;
+            }
+        } else if (wparam == WM_LBUTTONUP || wparam == WM_RBUTTONUP || wparam == WM_MBUTTONUP ||
+                   wparam == WM_XBUTTONUP) {
+            std::uint32_t up_vk = 0;
+            if (wparam == WM_LBUTTONUP) up_vk = VK_LBUTTON;
+            else if (wparam == WM_RBUTTONUP) up_vk = VK_RBUTTON;
+            else if (wparam == WM_MBUTTONUP) up_vk = VK_MBUTTON;
+            else {
+                const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+                const WORD button = HIWORD(info->mouseData);
+                if (button == XBUTTON1) up_vk = VK_XBUTTON1;
+                else if (button == XBUTTON2) up_vk = VK_XBUTTON2;
+            }
+            if (self->peek_held_ && self->peek_vk_.load(std::memory_order_acquire) == up_vk) {
+                self->peek_input_release_count_.fetch_add(1, std::memory_order_relaxed);
+                self->clear_peek_held();
+                return 1;
+            }
+            if (consume_swallowed_mouse_up(self->swallowed_mouse_mask_, up_vk)) {
                 return 1;
             }
         }
