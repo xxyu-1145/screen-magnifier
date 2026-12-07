@@ -104,6 +104,7 @@ private:
     void apply_cursor_poll_requests();
     void update_poll_timer();
     void poll_cursor();
+    bool begin_peek_hold(bool poll_release) noexcept;
     void clear_peek_held() noexcept;
 
     BoundedEventBus& bus_;

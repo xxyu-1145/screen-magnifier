@@ -121,7 +121,46 @@ int main() {
         check(release_seen == 1, "retried HotkeyReleased delivered after queue drains");
         check(!tiny_input.pending_peek_release_for_diagnostics(),
               "pending_peek_release_ cleared after successful delivery");
+
+        // T-03: a HoldToPeek press that cannot reach a full bus must not arm the hold.
+        tiny_input.set_hotkeys(peek_chords, c1);
+        check(tiny_bus.publish(AppEvent::make(HotkeyPressed{0u})), "tiny-bus prefilled to capacity");
+        const unsigned presses_before = tiny_input.peek_press_count_for_diagnostics();
+        PostThreadMessageW(tid, WM_HOTKEY, 0x4000 + static_cast<WPARAM>(HotkeyAction::HoldToPeek), 0);
+        Sleep(120);
+        check(!tiny_input.peek_held_for_diagnostics(), "failed HoldToPeek press leaves peek_held_ clear");
+        check(tiny_input.peek_press_count_for_diagnostics() == presses_before,
+              "failed press is not counted");
+        check(!tiny_input.pending_peek_release_for_diagnostics(), "failed press arms no release retry");
+        check(tiny_bus.size() == 1u, "full bus untouched by failed press");
+        tiny_bus.drain(4);
+
         tiny_input.stop();
+    }
+
+    // T-01: single-instance ownership enforcement and rapid start/stop lifecycle.
+    {
+        BoundedEventBus cycle_bus;
+        InputThread a(cycle_bus), b(cycle_bus);
+        std::array<HotkeyChord, kHotkeyCount> none{};
+        check(a.start(none, false), "owner A starts");
+        check(!b.start(none, false), "a second concurrent InputThread is refused");
+        check(a.thread_id_for_diagnostics() != 0, "refused start leaves owner A running");
+        a.stop();
+        check(b.start(none, false), "B starts once A has stopped");
+        b.stop();
+        bool cycles_ok = true;
+        ULONGLONG worst_ms = 0;
+        for (int i = 0; i < 50; ++i) {
+            const ULONGLONG t0 = GetTickCount64();
+            if (!a.start(none, false)) cycles_ok = false;
+            a.stop();
+            const ULONGLONG dt = GetTickCount64() - t0;
+            if (dt > worst_ms) worst_ms = dt;
+            if (a.thread_id_for_diagnostics() != 0) cycles_ok = false;
+        }
+        check(cycles_ok, "50 start/stop cycles succeed and clear the thread id");
+        check(worst_ms < 1000, "every start/stop cycle stays well inside the handshake timeout");
     }
 
     std::printf("%d checks, %d failures\n", checks, failures);

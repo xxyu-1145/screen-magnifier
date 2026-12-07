@@ -13,6 +13,9 @@ import verify_v140 as h
 from verify_v121 import activate_settings
 
 u = h.u
+if u.IsWindow.argtypes is None:
+    u.IsWindow.argtypes = [h.wt.HWND]
+    u.IsWindow.restype = h.wt.BOOL
 ROOT = h.ROOT
 HOTKEY_NAMES = ('ToggleMagnifier TogglePassThrough CycleShape ZoomIn ZoomOut Preset1 Preset2 '
                 'Preset3 Preset4 GrowWidth ShrinkWidth GrowHeight ShrinkHeight ResetSelection '
@@ -72,17 +75,28 @@ def trigger_binding(kind):
         u.mouse_event(up, 0, 0, data, 0)
 
 
-def dialog_body(dialog):
-    texts = []
+def dialog_body(dialog, timeout=2.0):
     callback_t = ctypes.WINFUNCTYPE(h.wt.BOOL, h.wt.HWND, h.wt.LPARAM)
-    @callback_t
-    def visit(child, _):
-        value = h.text(child)
-        if value:
-            texts.append(value)
-        return True
-    u.EnumChildWindows(dialog, visit, 0)
-    return ' | '.join(texts)
+    deadline = time.monotonic() + timeout
+    while True:
+        texts = []
+        has_static = False
+
+        @callback_t
+        def visit(child, _):
+            nonlocal has_static
+            value = h.text(child)
+            if value:
+                texts.append(value)
+                cls = ctypes.create_unicode_buffer(32)
+                if u.GetClassNameW(child, cls, 32) > 0 and cls.value.lower() == 'static':
+                    has_static = True
+            return True
+
+        u.EnumChildWindows(dialog, visit, 0)
+        if has_static or time.monotonic() >= deadline or not u.IsWindow(dialog):
+            return ' | '.join(texts)
+        time.sleep(0.05)
 
 
 def answer(dialog, yes):

@@ -12,7 +12,7 @@ predates C++20 and ships no `windows.h`. Build with the clang bundled in the `zi
 ```bash
 ./build.sh package      # dist/ScreenMagnifier.exe + the .zip  (the shippable artifacts)
 ./build.sh release      # build/magnifier.exe
-./build.sh test         # 6483 core + 50 real input registration checks
+./build.sh test         # 6483 core + 61 real input registration checks
 ./build.sh console      # same as release, keeps a console attached
 ```
 
@@ -39,6 +39,18 @@ python tests/measure_perf.py      # the resource budgets
 python tests/profile_cpu.py       # attributes CPU to window / capture / renderer
 python tools/check_resources.py   # what the shell sees in a built executable
 ```
+
+<!-- maintenance-verification-20261207 -->
+## Current v1.4.1 release state (2026-12-07)
+
+- T-01 单活动实例与停止序、T-02 绘图表面缩容/释放、T-03 字号缓存及 Peek 发布防呆、O-04 弹窗正文等待均已补齐桌面复验；T-04 仅初始化等待有 2 秒上限，同步 join 最坏阻塞仍保留。
+- 核心 6483/6483、真实输入 61/61、Python 10/10；release、package、资源检查通过。三项前置专项 + 单次连续 1→19 门禁全部退出 0（在版本升号前的同源码二进制 `a076abf9...` 上通过）；UI 2202/2202（312 精确像素零差异）、状态 3/3、v130 320/320、v131 151/151（56 滚动像素零差异）、v140 57/57、冲突 30/30、收口 60/60。
+- 最终性能动态 9.77% 单核 CPU / 81.98MB / 55.87fps，7 项原预算通过。10s 隐藏空闲 0.31%（该样本严格零目标未达）；补充 30s 计时观测 0.00%；均无焦点线程/钩子残留。
+- 首轮在第 17 项动态 CPU 14.06% 失败，完整保留；随后固定 ABBA 四次均通过，再另起完整流水线，未拼接前缀。历史波动原因未确认，不声称性能始终达标。
+- **v1.4.1 最终发布产物**：EXE `1,572,864` 字节，SHA-256 `5a505ceeecb74e32d2f83797865e50c3cba7fed04e4b7f477fa25544c373c6b5`（`build/dist/ZIP` 内 EXE 逐字节一致）；ZIP `ScreenMagnifier-1.4.1.zip` `662,695` 字节，SHA-256 `415867f0ea1cc82622446aa3c9cf6111739d1f1742fdb493e4b56e348c99f129`。逐字节比对确认最终 EXE 与通过 19 项桌面门禁的 `a076abf99666eaf2f21ead21c12f602f663fd6b0b2e92657eed18ae30b8f1848` 仅在偏移 `1570929` 存在 1 字节差异（`RT_MANIFEST` 中 `version="1.4.0.0"` → `version="1.4.1.0"`），编译代码段与导入表（16 系统 DLL + 11 API-set）完全一致；最终 `1.4.1` 产物已复跑 `./build.sh test`、`./build.sh package`、`check_resources.py` 与 Python 单测 10/10，未在隔离沙箱桌面重跑 19 项交互门禁。
+- 已升级版本至 `1.4.1`（`tools/make_zip.py`、`tools/embed_resources.py`），未实施 B-3～B-6。
+
+Source of truth: 本地归档 `build/v141-validation/closeout-20261207T212140+0800/report.md` and [pending items](docs/V140_PENDING_ITEMS_2026-12-06.md). The `v1.4.0` release section below refers to historical `236d048b` acceptance.
 
 ## Current v1.4.0 release state (2026-12-06)
 

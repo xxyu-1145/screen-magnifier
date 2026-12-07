@@ -4,6 +4,7 @@
 #include <uiautomation.h>
 
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -14,6 +15,7 @@ constexpr UINT kMsgScheduleFocus = WM_APP + 0x220;
 constexpr UINT kFocusDebounceMs = 35;
 constexpr UINT kFocusMaxWaitMs = 90;
 constexpr DWORD kAutomationTimeoutMs = 200;
+constexpr auto kInitWaitTimeout = std::chrono::seconds(2);
 constexpr DWORD kFocusEvents[] = {EVENT_OBJECT_FOCUS, EVENT_OBJECT_LOCATIONCHANGE,
                                   EVENT_OBJECT_TEXTSELECTIONCHANGED};
 
@@ -123,7 +125,9 @@ void FocusTracker::stop() noexcept {
     DWORD id = thread_id_.load(std::memory_order_acquire);
     if (id == 0) {
         std::unique_lock<std::mutex> lock(init_mutex_);
-        init_cv_.wait(lock, [this] { return init_complete_; });
+        // If init stalls, id may stay 0; running_ is already false so thread_main
+        // exits at its running_ checks and join() stays safe (T-04 join boundary remains).
+        init_cv_.wait_for(lock, kInitWaitTimeout, [this] { return init_complete_; });
         id = thread_id_.load(std::memory_order_acquire);
     }
     if (id != 0) PostThreadMessageW(id, WM_QUIT, 0, 0);

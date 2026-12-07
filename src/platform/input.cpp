@@ -34,10 +34,11 @@ constexpr UINT kMsgUpdateCursorPoll = WM_APP + 0x104;
 // fires when the thread is wedged, and then returning beats hanging the UI.
 constexpr auto kHandshakeTimeout = std::chrono::seconds(2);
 
-// The app owns exactly one InputThread (app/app_host.h) and the frozen class
-// layout has no room for a cross-thread channel, so the hand-off between the
-// owner thread and the input thread lives here. Every field is guarded by
-// g_channel_mutex; nothing else in the process may reference them.
+// Exactly one InputThread may run at a time, enforced via g_active_owner.
+// The frozen class layout keeps the cross-thread channel here; every channel
+// field is guarded by g_channel_mutex, and nothing else in the process may
+// reference them.
+std::atomic<InputThread*> g_active_owner{nullptr};
 std::mutex g_channel_mutex;
 std::condition_variable g_channel_cv;
 bool g_queue_ready = false;
@@ -136,6 +137,8 @@ InputThread::~InputThread() {
 
 bool InputThread::start(const std::array<HotkeyChord, kHotkeyCount>& chords, bool strict_compat) {
     if (running_.load()) return false;
+    InputThread* expected = nullptr;
+    if (!g_active_owner.compare_exchange_strong(expected, this)) return false;
     key_event_count_.store(0, std::memory_order_relaxed);
     peek_press_count_.store(0, std::memory_order_relaxed);
     peek_poll_release_count_.store(0, std::memory_order_relaxed);
@@ -166,6 +169,7 @@ bool InputThread::start(const std::array<HotkeyChord, kHotkeyCount>& chords, boo
         thread_ = std::thread(&InputThread::thread_main, this);
     } catch (...) {
         running_.store(false);
+        g_active_owner.store(nullptr);
         return false;
     }
     // thread_id_ is written once by the input thread before it publishes
@@ -201,6 +205,8 @@ void InputThread::stop() {
         ll_mouse_hook_ = nullptr;
     }
     thread_id_ = 0;
+    InputThread* self = this;
+    g_active_owner.compare_exchange_strong(self, nullptr);
 }
 
 void InputThread::set_hotkeys(const std::array<HotkeyChord, kHotkeyCount>& chords,
@@ -441,6 +447,18 @@ void InputThread::unregister_all() {
     registered_.clear();
 }
 
+// Arms the hold only when HotkeyPressed actually reached the bus; a press the
+// UI never saw must not leave the overlay waiting for a release.
+bool InputThread::begin_peek_hold(bool poll_release) noexcept {
+    if (!publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(HotkeyAction::HoldToPeek)}))
+        return false;
+    peek_press_count_.fetch_add(1, std::memory_order_relaxed);
+    peek_poll_release_ = poll_release;
+    peek_held_ = true;
+    update_poll_timer();
+    return true;
+}
+
 void InputThread::clear_peek_held() noexcept {
     peek_poll_release_ = false;
     if (!peek_held_.exchange(false, std::memory_order_acq_rel)) {
@@ -521,7 +539,10 @@ void InputThread::thread_main() {
     apply_cursor_poll_requests();
 
     MSG msg{};
-    while (running_.load(std::memory_order_relaxed)) {
+    // stop() clears running_ before posting WM_QUIT; an input thread that has
+    // not entered the loop yet exits here, so skipping PostThreadMessageW when
+    // thread_id_ is still 0 cannot deadlock stop().
+    while (running_.load()) {
         const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
         if (got == 0 || got == -1) break;  // WM_QUIT
 
@@ -532,13 +553,7 @@ void InputThread::thread_main() {
                 if (id >= base && id < base + static_cast<int>(kHotkeyCount)) {
                     const auto action = static_cast<HotkeyAction>(id - base);
                     if (action == HotkeyAction::HoldToPeek) {
-                        if (!peek_held_) {
-                            peek_press_count_.fetch_add(1, std::memory_order_relaxed);
-                            peek_poll_release_ = true;
-                            peek_held_ = true;
-                            update_poll_timer();
-                            publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(action)});
-                        }
+                        if (!peek_held_) begin_peek_hold(true);
                     } else {
                         publish_payload(bus_, HotkeyPressed{static_cast<std::uint32_t>(action)});
                     }
@@ -810,13 +825,7 @@ LRESULT CALLBACK InputThread::ll_keyboard_proc(int code, WPARAM wparam, LPARAM l
             const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
             if (const std::optional<HotkeyAction> action = match_fallback_chord(info->vkCode)) {
                 if (*action == HotkeyAction::HoldToPeek) {
-                    if (!self->peek_held_) {
-                        self->peek_press_count_.fetch_add(1, std::memory_order_relaxed);
-                        self->peek_poll_release_ = true;
-                        self->peek_held_ = true;
-                        self->update_poll_timer();
-                        publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
-                    }
+                    if (!self->peek_held_) self->begin_peek_hold(true);
                     // Keep the key state visible to GetAsyncKeyState. When the
                     // chord was reserved above, RegisterHotKey consumes it
                     // after this callback; on a conflict, pass-through avoids
@@ -870,12 +879,11 @@ LRESULT CALLBACK InputThread::ll_mouse_proc(int code, WPARAM wparam, LPARAM lpar
         if (vk != 0) {
             if (const std::optional<HotkeyAction> action = match_fallback_chord(vk)) {
                 if (*action == HotkeyAction::HoldToPeek) {
-                    if (!self->peek_held_) {
-                        self->peek_press_count_.fetch_add(1, std::memory_order_relaxed);
-                        self->peek_poll_release_ = false;
-                        self->peek_held_ = true;
-                        self->update_poll_timer();
-                        publish_payload(self->bus_, HotkeyPressed{static_cast<std::uint32_t>(*action)});
+                    if (!self->peek_held_ && !self->begin_peek_hold(false)) {
+                        // DOWN is swallowed below; swallow its UP too so an orphan
+                        // XBUTTONUP cannot trigger browser back/forward.
+                        self->swallowed_mouse_mask_ = static_cast<std::uint8_t>(
+                            self->swallowed_mouse_mask_ | mouse_button_mask_bit(vk));
                     }
                 } else {
                     self->swallowed_mouse_mask_ =

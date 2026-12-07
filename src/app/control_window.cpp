@@ -372,9 +372,17 @@ struct PaintSurface {
 
     HDC ensure(HDC ref, int w, int h) noexcept {
         if (w <= 0 || h <= 0) return nullptr;
-        if (!dc || w > cap_w || h > cap_h) {
-            const int nw = std::max(cap_w, ((w + 63) / 64) * 64);
-            const int nh = std::max(cap_h, ((h + 63) / 64) * 64);
+        // Drop high-watermark DIBs once the requested area shrinks below a
+        // quarter of the allocated capacity (keeping a ~4 MB floor to avoid thrash).
+        constexpr long long kShrinkFloorPx = 1024LL * 1024LL;  // ~4 MB at 32bpp
+        const long long cap_area = static_cast<long long>(cap_w) * cap_h;
+        const long long want_area = static_cast<long long>(w) * h;
+        const bool shrink = dc && cap_area > kShrinkFloorPx && want_area * 4 < cap_area;
+        if (!dc || w > cap_w || h > cap_h || shrink) {
+            const int aw = ((w + 63) / 64) * 64;
+            const int ah = ((h + 63) / 64) * 64;
+            const int nw = shrink ? aw : std::max(cap_w, aw);
+            const int nh = shrink ? ah : std::max(cap_h, ah);
             reset();
             HDC mem = CreateCompatibleDC(ref);
             if (!mem) return nullptr;
@@ -404,6 +412,8 @@ struct PaintSurface {
 struct GdipFontCache {
     UINT dpi{0};
     const Gdiplus::FontFamily* family{nullptr};
+    float body_size{0.0f};
+    float label_size{0.0f};
     std::unique_ptr<Gdiplus::Font> body;
     std::unique_ptr<Gdiplus::Font> label;
 
@@ -412,12 +422,19 @@ struct GdipFontCache {
         label.reset();
         dpi = 0;
         family = nullptr;
+        body_size = 0.0f;
+        label_size = 0.0f;
     }
 
     void ensure(UINT target_dpi, const Theme& th) {
-        if (dpi == target_dpi && family == th.body_family && body && label) return;
+        if (dpi == target_dpi && family == th.body_family && body_size == th.body_size &&
+            label_size == th.label_size && body && label) {
+            return;
+        }
         dpi = target_dpi;
         family = th.body_family;
+        body_size = th.body_size;
+        label_size = th.label_size;
         const float px_per_pt = static_cast<float>(target_dpi) / 72.0f;
         body = std::make_unique<Gdiplus::Font>(th.body_family, th.body_size * px_per_pt,
                                                FontStyleRegular, UnitPixel);
@@ -2135,7 +2152,10 @@ LRESULT CALLBACK ControlWindow::wnd_proc(HWND hwnd, UINT message, WPARAM wparam,
         }
 
         case WM_SIZE:
-            if (wparam != SIZE_MINIMIZED) {
+            if (wparam == SIZE_MINIMIZED) {
+                s.window_surface.reset();
+                s.control_surface.reset();
+            } else {
                 layout_controls(LOWORD(lparam), HIWORD(lparam), false, false);
             }
             return 0;
@@ -3017,6 +3037,10 @@ void ControlWindow::show() {
 
 void ControlWindow::hide() {
     if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+    if (impl_) {
+        impl_->window_surface.reset();
+        impl_->control_surface.reset();
+    }
 }
 
 void ControlWindow::bring_to_front() {

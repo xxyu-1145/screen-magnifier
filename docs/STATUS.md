@@ -1,8 +1,22 @@
 # Status
 
 
-_Last updated: 2026-12-06 (v1.4.0 released; 6483 core + 50 input + 2202 UI checks, 19 desktop gates 1–15 + rerun 16–19 on same binary 236d048b.)_
+_Last updated: 2026-12-07 (v1.4.1 released: 6483 core + 61 input + 10 python; contiguous 19/19 on same-code a076abf9; final 1.4.1 manifest-only diff EXE 5a505cee.)_
 
+
+<!-- maintenance-verification-20261207 -->
+## v1.4.1 正式发布收口（2026-12-07）
+
+- T-01 单活动实例与停止序、T-02 绘图表面缩容/释放、T-03 字号缓存及 Peek 发布防呆、O-04 弹窗正文等待均已补齐桌面复验；T-04 仅初始化等待有 2 秒上限，同步 join 最坏阻塞仍保留。
+- 核心 6483/6483、真实输入 61/61、Python 10/10；release、package、资源检查通过。三项前置专项 + 单次连续 1→19 门禁全部退出 0（在版本升号前的同源码二进制 `a076abf9...` 上通过）；UI 2202/2202（312 精确像素零差异）、状态 3/3、v130 320/320、v131 151/151（56 滚动像素零差异）、v140 57/57、冲突 30/30、收口 60/60。
+- 最终性能动态 9.77% 单核 CPU / 81.98MB / 55.87fps，7 项原预算通过。10s 隐藏空闲 0.31%（该样本严格零目标未达）；补充 30s 计时观测 0.00%；均无焦点线程/钩子残留。
+- 首轮在第 17 项动态 CPU 14.06% 失败，完整保留；随后固定 ABBA 四次均通过，再另起完整流水线，未拼接前缀。历史波动原因未确认，不声称性能始终达标。
+- **v1.4.1 最终发布产物**：EXE `1,572,864` 字节，SHA-256 `5a505ceeecb74e32d2f83797865e50c3cba7fed04e4b7f477fa25544c373c6b5`（`build/dist/ZIP` 内 EXE 逐字节一致）；ZIP `ScreenMagnifier-1.4.1.zip` `662,695` 字节，SHA-256 `415867f0ea1cc82622446aa3c9cf6111739d1f1742fdb493e4b56e348c99f129`。逐字节比对确认最终 EXE 与通过 19 项桌面门禁的 `a076abf99666eaf2f21ead21c12f602f663fd6b0b2e92657eed18ae30b8f1848` 仅在偏移 `1570929` 处存在 1 字节差异（`RT_MANIFEST` 中 `version="1.4.0.0"` → `version="1.4.1.0"`），编译代码段与导入表完全一致；`1.4.1` 产物已复跑 `./build.sh test`、`./build.sh package`、`check_resources.py` 与 Python 单测 10/10，未在隔离沙箱桌面重跑 19 项交互门禁。
+- 27 项导入为 16 个系统 DLL + 11 个 API-set，新增 0；87 个构建/测试输入在桌面复验期间哈希不变。测试期间真实配置 SHA-256 `3ab9738eff9f23e905a7a4fabd07e7ebe4ed747db57258a7df52ba18a254fbfe` 前后不变；剪贴板 7 格式恢复校验通过。
+- T-04 慢 UIA join、T-05 安全/提权桌面丢 UP、O-01 实体侧键/驱动签收仍未闭环；O-02 CPU 波动及 O-03 历史像素差继续观测。未证明全部提供方、长期无内存增长、全部 GPU 帧或所有过渡帧。
+- 已升级版本至 `1.4.1`（`tools/embed_resources.py`、`tools/make_zip.py`），提交至 `main`、打 tag `v1.4.1` 并发布至 GitHub Releases；未实施 B-3～B-6。
+
+详见 [待处理报告](V140_PENDING_ITEMS_2026-12-06.md) 与本地归档 `build/v141-validation/closeout-20261207T212140+0800/report.md`。后文 2026-12-06 的 `v1.4.0` 发布产物/验收为历史基线。
 
 <!-- v140-final-closeout:start -->
 ## v1.4.0 正式发布收口（2026-12-06，Round 6 UI 优化后）

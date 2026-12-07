@@ -1,7 +1,10 @@
 # 屏幕放大镜 · Screen Magnifier
 
 
-> **最新版本 `v1.4.0` 已发布**：新增按住临时放大（支持鼠标侧键 Mouse4/Mouse5）、跟随键盘焦点/文本插入点、程序内快捷键冲突检测、原子写盘保护、托盘重载同步以及设置窗防花屏与布局优化。便携包为 `ScreenMagnifier-1.4.0.zip`，请前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载。验收记录与边界见 [最新状态](docs/STATUS.md) 与 [改进计划](docs/IMPROVEMENT_PLAN.md)。
+<!-- maintenance-verification-20261207 -->
+> **最新版本 `v1.4.1` 已发布（2026-12-07）**：在 `v1.4.0` 基础上完成输入线程单实例与停止序加固（`T-01`）、设置窗大位图高水位缩容与隐藏/最小化释放（`T-02`）、GDI+ 字体缓存键字号防呆与 `HoldToPeek` 满载按下保护（`T-03`）、焦点跟踪初始化 2 秒有界等待（`T-04`）及冲突弹窗采集稳定性修复（`O-04`）。便携包为 `ScreenMagnifier-1.4.1.zip`，请前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载。验收记录、产物校验与已知边界见 [最新状态](docs/STATUS.md) 与 [待处理报告](docs/V140_PENDING_ITEMS_2026-12-06.md)。
+
+> **上一版本 `v1.4.0`（2026-12-06）**：新增按住临时放大（支持鼠标侧键 Mouse4/Mouse5）、跟随键盘焦点/文本插入点、程序内快捷键冲突检测、原子写盘保护、托盘重载同步以及设置窗防花屏与布局优化。验收记录见 [改进计划](docs/IMPROVEMENT_PLAN.md)。
 
 - 可操作态的滚轮默认直接缩放，也可选 Ctrl+滚轮或关闭。「滚轮缩放保持窗口大小」在所有模式生效：勾选后只改倍率；默认不勾选，固定选区按选区适配、固定窗跟随按当前基准等比缩放至单屏工作区上限、浮窗随动上限为工作区的 70%。快捷键、预设和滑块沿用原缩放规则；穿透态真实点击和滚轮交给底层程序。
 - Shift+左键拖动平移采样区；中键未绑定为快捷键时也可拖动。冻结时临时浏览已冻结屏幕，解冻/关闭清除偏移，不覆盖固定选区。
@@ -65,14 +68,14 @@
 
 保存配置失败时保留原文件，并在状态栏显示中英错误提示；恢复可写并保存成功后提示自动消失。手改 `config.json` 后使用托盘「重新载入配置」，倍率、窗口位置/尺寸、选区、快捷键、焦点跟随、渲染与语言/主题可立即同步。设置窗口已优化缩放与抽屉展开重绘（复用离屏绘制表面与 DPI 字体缓存、消除展开瞬时花屏与重复状态重绘），并均衡调整了卡片高度与底部按钮分布（左侧主操作组 + 右侧保存/退出组）。
 
-最终构建（EXE `236d048b...` / ZIP `8720e3d0...`）已通过 6483 项核心单测、50 项输入线程检查、10 项 Python 单测、2202 项 Round 6 UI 实机像素/布局专项，以及 19 项交互桌面门禁（同产物第 1–15 项首轮通过 + 第 16–19 项独立补跑通过，首轮第 16 项对话框正文未采集的单次失败保留不抹除）。动态 CPU 7.81% / 55.87fps；10 秒隐藏空闲样本 0.31%，未达到严格 0.00% 目标。慢 UIA 停机最坏耗时、物理侧键人工签收、UAC 丢释放事件及历史 OBS-03 观察项仍有边界保留。详见[最新状态与产物哈希](docs/STATUS.md)及[补跑收口记录](build/v140-validation/ui-closeout-20261206T202200+0800/rerun16-19-20261206T223205+0800/report.md)。
+最终构建（EXE `236d048b...` / ZIP `8720e3d0...`）已通过 6483 项核心单测、50 项输入线程检查、10 项 Python 单测、2202 项 Round 6 UI 实机像素/布局专项，以及 19 项交互桌面门禁（同产物第 1–15 项首轮通过 + 第 16–19 项独立补跑通过，首轮第 16 项对话框正文未采集的单次失败保留不抹除）。动态 CPU 7.81% / 55.87fps；10 秒隐藏空闲样本 0.31%，未达到严格 0.00% 目标。慢 UIA 停机最坏耗时、物理侧键人工签收、UAC 丢释放事件及历史 OBS-03 观察项仍有边界保留。详见[最新状态与产物哈希](docs/STATUS.md)及本地归档 `build/v140-validation/ui-closeout-20261206T202200+0800/rerun16-19-20261206T223205+0800/report.md`。
 <!-- v140-final-closeout:end -->
 
 ## 快速开始
 
 ### 直接使用（推荐）
 
-前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载便携包 `ScreenMagnifier-1.4.0.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
+前往 [GitHub Releases](https://github.com/xxyu-1145/screen-magnifier/releases/latest) 下载便携包 `ScreenMagnifier-1.4.1.zip`，解压后直接运行 `ScreenMagnifier.exe`（Windows 10/11 64 位，免安装）。
 
 ### 从源码运行
 

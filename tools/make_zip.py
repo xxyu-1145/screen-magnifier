@@ -14,7 +14,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 APP_NAME = "ScreenMagnifier"
 README_NAME = "README.txt"
 
